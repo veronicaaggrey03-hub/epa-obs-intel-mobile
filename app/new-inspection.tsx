@@ -250,6 +250,46 @@ const initialValues: FormValues = {
   complaintDetails: '',
 };
 
+const SCREENING_SECTOR_OPTIONS = Object.freeze([
+  { label: 'Agrochemical / Pesticides', value: 'agrochemical' },
+  { label: 'Healthcare Facility', value: 'health' },
+  { label: 'LPG Station', value: 'lpg' },
+  { label: 'Telecom Mast', value: 'mast' },
+  { label: 'Fuel Service Station', value: 'fuel_station' },
+  { label: 'Car Washing Bay', value: 'car_washing' },
+  { label: 'Hospitality', value: 'hospitality' },
+  { label: 'Infrastructure', value: 'infrastructure' },
+  { label: 'Manufacturing', value: 'manufacturing' },
+  { label: 'Pure Water', value: 'pure_water' },
+  { label: 'Wood Processing', value: 'wood_processing' },
+  { label: 'Bakery / Food Processing', value: 'food_processing' },
+  { label: 'Gold Buying and Trading', value: 'gold_buying' },
+  { label: 'Mining Support Services', value: 'mining_support' },
+  { label: 'Actual Mining', value: 'actual_mining' },
+]);
+
+function inferSectorFromRoute(
+  categoryName?: string,
+  inspectionTypeName?: string
+) {
+  const source = `${categoryName ?? ''} ${inspectionTypeName ?? ''}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ');
+
+  return (
+    SCREENING_SECTOR_OPTIONS.find((option) =>
+      source.includes(option.value.replace(/_/g, ' '))
+    )?.value ??
+    SCREENING_SECTOR_OPTIONS.find((option) =>
+      option.label
+        .toLowerCase()
+        .split(/[\/()]+/)
+        .some((part) => part.trim() && source.includes(part.trim()))
+    )?.value ??
+    ''
+  );
+}
+
 export default function NewInspectionScreen() {
 const {
   categoryId,
@@ -266,6 +306,9 @@ const {
 }>();
 
   const [values, setValues] = useState<FormValues>(initialValues);
+  const [selectedSector, setSelectedSector] = useState(() =>
+    inferSectorFromRoute(categoryName, inspectionTypeName)
+  );
   const [activeDraftId, setActiveDraftId] = useState<string | null>(
   draftId ?? null
 );
@@ -369,6 +412,8 @@ useEffect(() => {
         inspection_id,
         site_name,
         operator_name,
+        sector,
+        inspection_type,
         district,
         town,
         contact_number,
@@ -387,6 +432,13 @@ photos,
     }
 
     const workflowData = data.workflow_data ?? {};
+    setSelectedSector(
+      String(
+        workflowData.sector ||
+          data.sector ||
+          inferSectorFromRoute(categoryName, data.inspection_type)
+      )
+    );
     const storedOfficer1Signature =
   workflowData.officer1Signature as
     | StoredOfficerSignature
@@ -744,56 +796,6 @@ async function captureLocation() {
     );
   } finally {
     setCapturingLocation(false);
-  }
-}
-
-async function takeInspectionPhoto() {
-  try {
-    const permission =
-      await ImagePicker.requestCameraPermissionsAsync();
-
-    if (!permission.granted) {
-      Alert.alert(
-        'Camera permission required',
-        'Please allow camera access to capture inspection evidence.'
-      );
-      return;
-    }
-
-    const result = await ImagePicker.launchCameraAsync({
-      mediaTypes: ['images'],
-      allowsEditing: false,
-      quality: 0.7,
-    });
-
-    if (result.canceled) {
-      return;
-    }
-
-    const asset = result.assets[0];
-
-    const newPhoto: InspectionPhoto = {
-      id: `${Date.now()}-${Math.random()}`,
-      uri: asset.uri,
-      fileName:
-        asset.fileName ??
-        `inspection-${Date.now()}.jpg`,
-      mimeType: asset.mimeType ?? 'image/jpeg',
-    };
-
-    setInspectionPhotos((current) => [
-      ...current,
-      newPhoto,
-    ]);
-  } catch (error) {
-    console.error('Camera error:', error);
-
-    Alert.alert(
-      'Could not take photo',
-      error instanceof Error
-        ? error.message
-        : 'An unexpected camera error occurred.'
-    );
   }
 }
 
@@ -1380,6 +1382,17 @@ async function removeCollaborator(
 
  async function saveDraft() {
   try {
+    if (
+      (workflowConfig.isNewScreening || workflowConfig.isExistingScreening) &&
+      !selectedSector
+    ) {
+      Alert.alert(
+        'Select sector',
+        'Choose the undertaking sector so the desktop portal opens the correct EPA screening form.'
+      );
+      return;
+    }
+
     const {
       data: { user },
       error: userError,
@@ -1401,6 +1414,7 @@ async function removeCollaborator(
       category_id: categoryId ?? null,
       inspection_type_id: inspectionTypeId ?? null,
       inspection_type: inspectionTypeName ?? null,
+      sector: selectedSector || null,
       site_name: values.siteName.trim() || null,
       operator_name: values.operatorName.trim() || null,
       district: values.district.trim() || null,
@@ -1414,10 +1428,21 @@ gps_longitude: longitude,
       notes: values.observations.trim() || null,
       recommendations: values.recommendations.trim() || null,
       workflow_data: {
+  sector: selectedSector,
+  form_type:
+    workflow === 'New Undertaking Screening'
+      ? 'new_undertaking_screening'
+      : workflow === 'Existing Undertaking Screening'
+        ? 'existing_undertaking_screening'
+        : '',
+  inspection_type: inspectionTypeName ?? null,
   registrationFileNo: values.registrationFileNo,
   receiptDate: values.receiptDate,
   inspectionDate: values.inspectionDate,
+  siteName: values.siteName,
+  operatorName: values.operatorName,
   companyName: values.companyName,
+  contactNumber: values.contactNumber,
 
   undertakingType: values.undertakingType,
   component1: values.component1,
@@ -1434,6 +1459,8 @@ gps_longitude: longitude,
 
   plotNo: values.plotNo,
   streetArea: values.streetArea,
+  town: values.town,
+  district: values.district,
   region: values.region,
   majorLandmark: values.majorLandmark,
   currentZoning: values.currentZoning,
@@ -1752,6 +1779,17 @@ function validateNewUndertakingSubmission() {
     return;
   }
 
+  if (
+    (workflowConfig.isNewScreening || workflowConfig.isExistingScreening) &&
+    !selectedSector
+  ) {
+    Alert.alert(
+      'Select sector',
+      'Choose the undertaking sector before submitting this screening.'
+    );
+    return;
+  }
+
   if (!activeDraftId) {
     Alert.alert(
       'Save required',
@@ -1825,6 +1863,41 @@ function validateNewUndertakingSubmission() {
           Complete the field information below. The form changes according to
           the selected inspection workflow.
         </Text>
+
+{(workflowConfig.isNewScreening || workflowConfig.isExistingScreening) && (
+  <View style={styles.sectorSelectorCard}>
+    <Text style={styles.sectorSelectorLabel}>
+      Undertaking sector
+    </Text>
+    <Text style={styles.sectorSelectorHelp}>
+      This links the mobile screening to the exact desktop sector form and permit library.
+    </Text>
+    <View style={styles.sectorChipGrid}>
+      {SCREENING_SECTOR_OPTIONS.map((sector) => {
+        const isSelected = selectedSector === sector.value;
+        return (
+          <Pressable
+            key={sector.value}
+            onPress={() => setSelectedSector(sector.value)}
+            style={[
+              styles.sectorChip,
+              isSelected && styles.sectorChipSelected,
+            ]}
+          >
+            <Text
+              style={[
+                styles.sectorChipText,
+                isSelected && styles.sectorChipTextSelected,
+              ]}
+            >
+              {sector.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  </View>
+)}
 
 {workflowConfig.isNewScreening && (
   <View style={styles.progressCard}>
@@ -2223,28 +2296,13 @@ function validateNewUndertakingSubmission() {
     </View>
 
     <Ionicons
-      name="camera-outline"
+      name="images-outline"
       size={24}
       color="#22d3ee"
     />
   </View>
 
   <View style={styles.photoActions}>
-    <Pressable
-      style={styles.photoActionButton}
-      onPress={takeInspectionPhoto}
-    >
-      <Ionicons
-        name="camera-outline"
-        size={19}
-        color="#22d3ee"
-      />
-
-      <Text style={styles.photoActionText}>
-        TAKE PHOTO
-      </Text>
-    </Pressable>
-
     <Pressable
       style={styles.photoActionButton}
       onPress={chooseInspectionPhotos}
@@ -2256,7 +2314,7 @@ function validateNewUndertakingSubmission() {
       />
 
       <Text style={styles.photoActionText}>
-        GALLERY
+        SELECT FROM GALLERY
       </Text>
     </Pressable>
   </View>
@@ -3489,6 +3547,51 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     marginTop: 10,
     marginBottom: 30,
+  },
+  sectorSelectorCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.25)',
+    backgroundColor: '#071724',
+    padding: 16,
+    marginBottom: 24,
+  },
+  sectorSelectorLabel: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '900',
+  },
+  sectorSelectorHelp: {
+    color: '#94a3b8',
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 5,
+    marginBottom: 12,
+  },
+  sectorChipGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  sectorChip: {
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#1e293b',
+    backgroundColor: '#020617',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  sectorChipSelected: {
+    borderColor: '#34d399',
+    backgroundColor: 'rgba(52, 211, 153, 0.14)',
+  },
+  sectorChipText: {
+    color: '#cbd5e1',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  sectorChipTextSelected: {
+    color: '#34d399',
   },
   sectionHeader: {
     flexDirection: 'row',
