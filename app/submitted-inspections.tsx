@@ -15,6 +15,9 @@ import {
   View,
 } from 'react-native';
 
+import {
+  loadSubmittedInspections as loadSubmittedInspectionRows,
+} from '../utils/inspectionRepository';
 import { supabase } from '../utils/supabase';
 
 type SubmittedInspection = {
@@ -67,38 +70,13 @@ export default function SubmittedInspectionsScreen() {
         throw new Error('No signed-in officer was found.');
       }
 
-      let query = supabase
-        .from('inspections')
-        .select(`
-          inspection_id,
-          site_name,
-          operator_name,
-          district,
-          town,
-          inspection_type,
-          status,
-          approval_status,
-          inspection_code,
-          updated_at,
-          created_at
-        `)
-        .in('status', [
-          'pending_review',
-          'approved',
-          'returned',
-          'correction_required',
-        ])
-        .eq('user_id', user.id)
-        .order('updated_at', { ascending: false });
+      let data = await loadSubmittedInspectionRows(user.id);
 
       if (inspectionTypeId) {
-        query = query.eq('inspection_type_id', inspectionTypeId);
-      }
-
-      const { data, error } = await query;
-
-      if (error) {
-        throw error;
+        data = data.filter(
+          (inspection: any) =>
+            inspection.inspection_type_id === inspectionTypeId
+        );
       }
 
       setSubmittedInspections(
@@ -123,15 +101,24 @@ export default function SubmittedInspectionsScreen() {
       inspection.status ||
       'pending_review';
 
-    if (status === 'approved') {
+    const normalized = String(status)
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '_');
+
+    if (normalized === 'approved') {
       return 'APPROVED';
     }
 
     if (
-      status === 'returned' ||
-      status === 'correction_required'
+      normalized === 'returned' ||
+      normalized === 'correction_required'
     ) {
       return 'RETURNED';
+    }
+
+    if (normalized === 'under_review') {
+      return 'UNDER REVIEW';
     }
 
     return 'PENDING REVIEW';
@@ -143,13 +130,18 @@ export default function SubmittedInspectionsScreen() {
       inspection.status ||
       'pending_review';
 
-    if (status === 'approved') {
+    const normalized = String(status)
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '_');
+
+    if (normalized === 'approved') {
       return '#34d399';
     }
 
     if (
-      status === 'returned' ||
-      status === 'correction_required'
+      normalized === 'returned' ||
+      normalized === 'correction_required'
     ) {
       return '#fbbf24';
     }

@@ -16,6 +16,10 @@ import {
 } from 'react-native';
 
 import { supabase } from '../utils/supabase';
+import {
+  normalizePhotoRecords,
+  normalizeSignatureRecord,
+} from '../utils/inspectionRepository';
 
 type StoredPhoto = {
   path: string;
@@ -53,6 +57,12 @@ type DisplayPhoto = {
   fileName: string;
 };
 
+type DisplaySignature = {
+  label: string;
+  uri: string;
+  fileName: string;
+};
+
 export default function InspectionDetailsScreen() {
   const { inspectionId } = useLocalSearchParams<{
     inspectionId?: string;
@@ -62,6 +72,7 @@ export default function InspectionDetailsScreen() {
     useState<InspectionRecord | null>(null);
 
   const [photos, setPhotos] = useState<DisplayPhoto[]>([]);
+  const [signatures, setSignatures] = useState<DisplaySignature[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -115,6 +126,7 @@ export default function InspectionDetailsScreen() {
 
       setInspection(loadedInspection);
       restorePhotos(loadedInspection.photos);
+      restoreSignatures(loadedInspection.workflow_data);
     } catch (error) {
       console.error('Error loading inspection details:', error);
 
@@ -129,24 +141,23 @@ export default function InspectionDetailsScreen() {
   }
 
   function restorePhotos(photoValue: string | null) {
-    if (!photoValue) {
+    const storedPhotos = normalizePhotoRecords(photoValue) as StoredPhoto[];
+
+    if (storedPhotos.length === 0) {
       setPhotos([]);
       return;
     }
 
     try {
-      const storedPhotos =
-        JSON.parse(photoValue) as StoredPhoto[];
-
       const restoredPhotos = storedPhotos.map((photo) => {
         const { data } = supabase.storage
           .from('inspection_photos')
-          .getPublicUrl(photo.path);
+          .getPublicUrl((photo as any).path || (photo as any).storagePath);
 
         return {
-          id: photo.path,
+          id: (photo as any).path || (photo as any).storagePath,
           uri: data.publicUrl,
-          fileName: photo.fileName,
+          fileName: (photo as any).fileName || (photo as any).file_name,
         };
       });
 
@@ -155,6 +166,41 @@ export default function InspectionDetailsScreen() {
       console.error('Could not restore inspection photos:', error);
       setPhotos([]);
     }
+  }
+
+  function restoreSignatures(workflowData: Record<string, any> | null) {
+    const workflow = workflowData || {};
+    const candidates = [
+      {
+        label: 'Officer 1 signature',
+        value:
+          workflow.lead_officer_signature_asset ||
+          workflow.officer1Signature,
+      },
+      {
+        label: 'Officer 2 signature',
+        value:
+          workflow.collaborator_signature_asset ||
+          workflow.officer2Signature,
+      },
+    ];
+
+    const restored = candidates
+      .map((candidate) => {
+        const normalized = normalizeSignatureRecord(candidate.value);
+        if (!normalized?.path) return null;
+        const { data } = supabase.storage
+          .from(normalized.bucket)
+          .getPublicUrl(normalized.path);
+        return {
+          label: candidate.label,
+          uri: data.publicUrl,
+          fileName: normalized.fileName,
+        };
+      })
+      .filter(Boolean) as DisplaySignature[];
+
+    setSignatures(restored);
   }
 
   function getStatus() {
@@ -689,6 +735,23 @@ export default function InspectionDetailsScreen() {
   />
 </View>
 
+{signatures.length > 0 && (
+  <View style={styles.signatureGrid}>
+    {signatures.map((signature) => (
+      <View key={signature.label} style={styles.signatureCard}>
+        <Text style={styles.signatureLabel}>
+          {signature.label}
+        </Text>
+        <Image
+          source={{ uri: signature.uri }}
+          style={styles.signatureImage}
+          resizeMode="contain"
+        />
+      </View>
+    ))}
+  </View>
+)}
+
           <SectionTitle number="07" title="Photo evidence" />
 
           {photos.length === 0 ? (
@@ -957,6 +1020,32 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 21,
     marginTop: 6,
+  },
+  signatureGrid: {
+    marginTop: -10,
+    marginBottom: 28,
+    gap: 12,
+  },
+  signatureCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#1e293b',
+    backgroundColor: '#07111f',
+    padding: 14,
+  },
+  signatureLabel: {
+    color: '#94a3b8',
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 1,
+    textTransform: 'uppercase',
+    marginBottom: 10,
+  },
+  signatureImage: {
+    height: 100,
+    width: '100%',
+    borderRadius: 14,
+    backgroundColor: '#ffffff',
   },
   gpsCard: {
     borderRadius: 21,

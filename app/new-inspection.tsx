@@ -28,6 +28,7 @@ import {
   View
 } from 'react-native';
 import SignatureScreen from 'react-native-signature-canvas';
+import { submitInspectionForReview } from '../utils/inspectionRepository';
 import { supabase } from '../utils/supabase';
 
 type InspectionPhoto = {
@@ -1739,26 +1740,6 @@ function validateNewUndertakingSubmission() {
   return true;
 }
 
-async function generateInspectionCode() {
-  const year = new Date().getFullYear();
-
-  const { count, error } = await supabase
-    .from('inspections')
-    .select('inspection_id', {
-      count: 'exact',
-      head: true,
-    })
-    .like('inspection_code', `EPA-OBS-${year}-%`);
-
-  if (error) {
-    throw error;
-  }
-
-  const nextNumber = (count ?? 0) + 1;
-
-  return `EPA-OBS-${year}-${String(nextNumber).padStart(4, '0')}`;
-}
-
  async function submitInspection() {
   if (isSubmitting) {
     return;
@@ -1782,41 +1763,11 @@ async function generateInspectionCode() {
   try {
     setIsSubmitting(true);
 
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser();
-
-    if (userError) {
-      throw userError;
-    }
-
-    if (!user) {
-      throw new Error('Officer session not found.');
-    }
-
-    const inspectionCode = await generateInspectionCode();
-
-    const { error } = await supabase
-      .from('inspections')
-      .update({
-        inspection_code: inspectionCode,
-        status: 'pending_review',
-        approval_status: 'pending_review',
-        reviewed_at: null,
-        reviewed_by: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('inspection_id', activeDraftId)
-      .eq('user_id', user.id);
-
-    if (error) {
-      throw error;
-    }
+    const result = await submitInspectionForReview(activeDraftId);
 
     Alert.alert(
       'Inspection submitted',
-      `The inspection has been submitted for supervisor review.\n\nInspection Code: ${inspectionCode}`,
+      `The inspection has been submitted for supervisor review.\n\nInspection Code: ${result.inspection_code || 'Pending'}`,
       [
         {
           text: 'OK',

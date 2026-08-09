@@ -271,6 +271,43 @@ async function loadPriorityItems(
         route: `/new-inspection?id=${item.inspection_id}`,
       }));
 
+     
+
+      const { data: reviewData, error: reviewError } =
+  await supabase
+    .from('inspections')
+    .select(`
+      inspection_id,
+      site_name,
+      inspection_type,
+      status,
+      updated_at
+    `)
+    .eq('user_id', officerId)
+    .eq('status', 'pending_review')
+    .order('updated_at', {
+      ascending: false,
+    })
+    .limit(4);
+
+if (reviewError) {
+  throw reviewError;
+}
+
+ const reviewItems: PriorityItem[] =
+  (reviewData ?? []).map((item) => ({
+    id: `review-${item.inspection_id}`,
+    title:
+      item.site_name ||
+      'Unnamed inspection',
+    subtitle:
+      item.inspection_type ||
+      'Inspection awaiting review',
+    status: 'AWAITING REVIEW',
+    time: formatActivityTime(item.updated_at),
+    route: `/inspection-details?id=${item.inspection_id}`,
+  }));
+
     const invitationItems: PriorityItem[] =
       (invitationData ?? []).map((item) => {
         const relatedInspection =
@@ -292,6 +329,8 @@ async function loadPriorityItems(
         };
       });
 
+
+
     const draftItems: PriorityItem[] =
       (draftData ?? []).map((item) => ({
         id: `draft-${item.inspection_id}`,
@@ -306,11 +345,12 @@ async function loadPriorityItems(
         route: `/new-inspection?id=${item.inspection_id}`,
       }));
 
-    const combined = [
-      ...returnedItems,
-      ...invitationItems,
-      ...draftItems,
-    ].slice(0, 4);
+  const combined = [
+  ...returnedItems,
+  ...invitationItems,
+  ...reviewItems,
+  ...draftItems,
+].slice(0, 4);
 
     setPriorityItems(combined);
   } catch (error) {
