@@ -1,17 +1,18 @@
 import { Ionicons } from '@expo/vector-icons';
 import {
-    router,
-    Stack,
-    useFocusEffect,
+  router,
+  Stack,
+  useFocusEffect,
 } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
-    ActivityIndicator,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    View,
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from 'react-native';
 
 import { supabase } from '../utils/supabase';
@@ -130,6 +131,39 @@ export default function SharedInspectionsScreen() {
       .replaceAll('_', ' ')
       .toUpperCase();
   }
+
+  async function acceptInvitation(collaboratorId: string) {
+  const { error } = await supabase
+    .from('inspection_collaborators')
+    .update({
+      participation_status: 'accepted',
+      accepted_at: new Date().toISOString(),
+    })
+    .eq('id', collaboratorId);
+
+  if (error) {
+    Alert.alert('Could not accept invitation', error.message);
+    return;
+  }
+
+  await loadSharedInspections();
+}
+
+async function declineInvitation(collaboratorId: string) {
+  const { error } = await supabase
+    .from('inspection_collaborators')
+    .update({
+      participation_status: 'declined',
+    })
+    .eq('id', collaboratorId);
+
+  if (error) {
+    Alert.alert('Could not decline invitation', error.message);
+    return;
+  }
+
+  await loadSharedInspections();
+}
 
   return (
     <>
@@ -321,6 +355,33 @@ export default function SharedInspectionsScreen() {
                       color="#34d399"
                     />
                   </View>
+                  {item.participation_status === 'invited' && (
+  <View style={styles.invitationActions}>
+    <Pressable
+      style={styles.acceptButton}
+      onPress={(event) => {
+        event.stopPropagation();
+        acceptInvitation(item.id);
+      }}
+    >
+      <Text style={styles.acceptButtonText}>
+        Accept
+      </Text>
+    </Pressable>
+
+    <Pressable
+      style={styles.declineButton}
+      onPress={(event) => {
+        event.stopPropagation();
+        declineInvitation(item.id);
+      }}
+    >
+      <Text style={styles.declineButtonText}>
+        Decline
+      </Text>
+    </Pressable>
+  </View>
+)}
                 </Pressable>
               );
             })}
@@ -496,4 +557,38 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.8,
   },
+
+invitationActions: {
+  flexDirection: 'row',
+  gap: 12,
+  marginTop: 16,
+},
+
+acceptButton: {
+  flex: 1,
+  paddingVertical: 12,
+  borderRadius: 14,
+  alignItems: 'center',
+  backgroundColor: '#34d399',
+},
+
+acceptButtonText: {
+  fontWeight: '700',
+  color: '#02131f',
+},
+
+declineButton: {
+  flex: 1,
+  paddingVertical: 12,
+  borderRadius: 14,
+  alignItems: 'center',
+  borderWidth: 1,
+  borderColor: '#f87171',
+},
+
+declineButtonText: {
+  fontWeight: '700',
+  color: '#f87171',
+},
+
 });

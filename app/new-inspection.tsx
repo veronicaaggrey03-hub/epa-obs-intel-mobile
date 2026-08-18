@@ -28,7 +28,52 @@ import {
   View
 } from 'react-native';
 import SignatureScreen from 'react-native-signature-canvas';
-import { submitInspectionForReview } from '../utils/inspectionRepository';
+import AgrochemicalExistingForm from '../components/AgrochemicalExistingForm';
+import CarWashExistingForm from '../components/CarWashExistingForm';
+import FuelStationExistingForm from '../components/FuelStationExistingForm';
+import HealthcareExistingForm from '../components/HealthcareExistingForm';
+import HospitalityExistingForm from '../components/HospitalityExistingForm';
+import InfrastructureExistingForm from '../components/InfrastructureExistingForm';
+import LPGExistingForm from '../components/LPGExistingForm';
+import MastExistingForm from '../components/MastExistingForm';
+import {
+  getSectorTheme,
+  TOP_LEVEL_SCREENING_SECTORS,
+} from '../utils/sectorThemes';
+
+
+import {
+  buildMobileComplianceAnswers,
+  loadComplianceTemplateForMobile,
+  persistMobileComplianceResponses,
+  type MobileComplianceAnswerDraft,
+  type MobileComplianceTemplate,
+} from '../utils/complianceChecklist';
+import {
+  formTypeForInspectionType,
+  getSubtypeOptionsForSector,
+  normalizeInspectionType,
+  normalizeSectorKey,
+  normalizeSubtypeKey,
+  WORKFLOW_SCHEMA_VERSION
+} from '../utils/inspectionContract';
+import {
+  saveMobileInspectionSignature
+} from '../utils/inspectionRepository';
+import {
+  createStableInspectionId,
+  enqueueInspectionDraft,
+  enqueueOfflineAction,
+  enqueueOfflineSubmissionIntent,
+  getDeterministicQuestionEvidencePath,
+  getDeterministicSignaturePath,
+  loadOfflineDraft
+} from '../utils/offlineSync';
+import {
+  flattenSectorAnswers,
+  getMobileSectorFormSchema,
+  mergeSectorAnswersIntoWorkflowData,
+} from '../utils/sectorFormSchemas';
 import { supabase } from '../utils/supabase';
 
 type InspectionPhoto = {
@@ -37,13 +82,6 @@ type InspectionPhoto = {
   fileName: string;
   mimeType: string;
 };
-
-type UploadedInspectionPhoto = {
-  path: string;
-  fileName: string;
-  mimeType: string;
-};
-
 
 type FormValues = {
   // Basic inspection details
@@ -166,6 +204,9 @@ type InspectionCollaborator = {
   id: string;
   officer_id: string;
   role: string;
+  can_sign: boolean;
+  signature_data: string | null;
+  signed_at: string | null;
   participation_status: string;
   officer_profiles: OfficerProfile | null;
 };
@@ -250,28 +291,166 @@ const initialValues: FormValues = {
   complaintDetails: '',
 };
 
-const SCREENING_SECTOR_OPTIONS = Object.freeze([
-  { label: 'Agrochemical / Pesticides', value: 'agrochemical' },
-  { label: 'Healthcare Facility', value: 'health' },
-  { label: 'LPG Station', value: 'lpg' },
-  { label: 'Telecom Mast', value: 'mast' },
-  { label: 'Fuel Service Station', value: 'fuel_station' },
-  { label: 'Car Washing Bay', value: 'car_washing' },
-  { label: 'Hospitality', value: 'hospitality' },
-  { label: 'Infrastructure', value: 'infrastructure' },
-  { label: 'Manufacturing', value: 'manufacturing' },
-  { label: 'Pure Water', value: 'pure_water' },
-  { label: 'Wood Processing', value: 'wood_processing' },
-  { label: 'Bakery / Food Processing', value: 'food_processing' },
-  { label: 'Gold Buying and Trading', value: 'gold_buying' },
-  { label: 'Mining Support Services', value: 'mining_support' },
-  { label: 'Actual Mining', value: 'actual_mining' },
-]);
+const SCREENING_SECTOR_OPTIONS = [
+  ...TOP_LEVEL_SCREENING_SECTORS,
+];
+
+const SCREENING_SUBTYPE_OPTIONS: Record<
+  string,
+  { label: string; value: string }[]
+> = {
+  healthcare: [
+    { label: 'Hospital', value: 'hospital' },
+    { label: 'Clinic', value: 'clinic' },
+    { label: 'Maternity', value: 'maternity' },
+    { label: 'Health Centre', value: 'healthCentre' },
+    { label: 'Diagnostic Centre', value: 'diagnosticCentre' },
+    { label: 'Medical Laboratory', value: 'medicalLaboratory' },
+    { label: 'Dental Clinic', value: 'dentalClinic' },
+    { label: 'Specialist Facility', value: 'specialistFacility' },
+    { label: 'Mortuary', value: 'mortuary' },
+  ],
+
+  hospitality: [
+    { label: 'Hotel', value: 'Hotel' },
+    { label: 'Guest House', value: 'Guest House' },
+    { label: 'Lodge', value: 'Lodge' },
+    { label: 'Resort', value: 'Resort' },
+    { label: 'Restaurant', value: 'Restaurant' },
+    { label: 'Event Centre', value: 'Event Centre' },
+    { label: 'Catering Facility', value: 'Catering Facility' },
+  ],
+
+  fuel_service_station: [
+    { label: 'Fuel Filling Station', value: 'fuelFillingStation' },
+    { label: 'Fuel Service Station', value: 'fuelServiceStation' },
+    { label: 'Fuel Depot', value: 'fuelDepot' },
+  ],
+
+  lpg: [
+    { label: 'LPG Filling Plant', value: 'lpgFillingPlant' },
+    { label: 'LPG Refilling Station', value: 'lpgRefillingStation' },
+    { label: 'Cylinder Retail / Cage', value: 'cylinderRetail' },
+    { label: 'Bulk LPG Storage', value: 'bulkStorage' },
+    { label: 'LPG Distribution Depot', value: 'distributionDepot' },
+  ],
+
+  mining_support: [
+    { label: 'Laboratory / Assay Services', value: 'laboratoryAssay' },
+    { label: 'Equipment Maintenance', value: 'equipmentMaintenance' },
+    { label: 'Mine Operations Contractor', value: 'mineOperationsContractor' },
+    { label: 'Civil / Construction Support', value: 'civilConstructionSupport' },
+    { label: 'Drilling / Blasting Services', value: 'drillingBlasting' },
+    { label: 'Haulage / Logistics', value: 'haulageLogistics' },
+    { label: 'Manpower Services', value: 'manpowerServices' },
+    { label: 'Engineering / Technical Services', value: 'engineeringTechnical' },
+    { label: 'Explosives / Consumables Supply', value: 'explosivesConsumables' },
+  ],
+
+  actual_mining: [
+    { label: 'Surface Hard-Rock Mining', value: 'surfaceHardRock' },
+    { label: 'Underground Mining', value: 'undergroundMining' },
+    { label: 'Alluvial Mining', value: 'alluvialMining' },
+    { label: 'Quarrying', value: 'quarrying' },
+    { label: 'Sand Winning', value: 'sandWinning' },
+    { label: 'Clay Winning', value: 'clayWinning' },
+    { label: 'Crusher / Aggregate Processing', value: 'crusherAggregate' },
+    { label: 'Mineral Processing', value: 'mineralProcessing' },
+    { label: 'Tailings / Mine Waste Facility', value: 'tailingsMineWaste' },
+  ],
+
+  manufacturing: [
+    { label: 'Wood / Sawmill', value: 'woodSawmill' },
+    { label: 'Furniture / Joinery', value: 'furnitureJoinery' },
+    { label: 'Pure / Sachet Water', value: 'pureWater' },
+    { label: 'Bottled Water', value: 'bottledWater' },
+    { label: 'Food Processing', value: 'foodProcessing' },
+    { label: 'Cereal / Tombrown Processing', value: 'cerealProcessing' },
+    { label: 'Palm Oil Processing', value: 'palmOilProcessing' },
+    { label: 'Charcoal Production', value: 'charcoalProduction' },
+    { label: 'Metal Fabrication', value: 'metalFabrication' },
+    { label: 'Textile / Garment', value: 'textileGarment' },
+    { label: 'Plastic Manufacturing / Recycling', value: 'plasticManufacturing' },
+    { label: 'Chemical / Blending', value: 'chemicalBlending' },
+    { label: 'Soap / Detergent Production', value: 'soapDetergent' },
+    { label: 'Paint Production', value: 'paintProduction' },
+    { label: 'Block / Concrete Products', value: 'blockConcrete' },
+    { label: 'Commercial Bakery', value: 'commercialBakery' },
+  ],
+
+  infrastructure: [
+    { label: 'Residential Apartments', value: 'residentialApartments' },
+    { label: 'Hostel / Student Accommodation', value: 'hostelAccommodation' },
+    { label: 'Office Building', value: 'officeBuilding' },
+    { label: 'Retail Store', value: 'retailStore' },
+    { label: 'Warehouse', value: 'warehouse' },
+    { label: 'Church / Religious Facility', value: 'religiousFacility' },
+    { label: 'School / Educational Facility', value: 'educationalFacility' },
+    { label: 'Garage / Workshop', value: 'garageWorkshop' },
+    { label: 'Shopping / Commercial Complex', value: 'commercialComplex' },
+    { label: 'Supermarket', value: 'supermarket' },
+    { label: 'Funeral Home', value: 'funeralHome' },
+    { label: 'Printing Press', value: 'printingPress' },
+    { label: 'Commercial Laundry / Dry Cleaning', value: 'commercialLaundry' },
+    { label: 'Cold Store', value: 'coldStore' },
+    { label: 'Mixed Use Development', value: 'mixedUse' },
+    { label: 'Road / Drainage Works', value: 'roadDrainage' },
+    { label: 'Bridge / Culvert Works', value: 'bridgeCulvert' },
+  ],
+
+  agrochemical: [
+    { label: 'Retail', value: 'retail' },
+    { label: 'Warehouse / Storage', value: 'warehouseStorage' },
+    { label: 'Wholesale / Distribution', value: 'wholesaleDistribution' },
+    { label: 'Fertiliser Storage / Distribution', value: 'fertiliserStorage' },
+    { label: 'Combined Retail + Storage', value: 'combinedRetailStorage' },
+  ],
+
+  gold_buying: [
+    { label: 'Buying Office', value: 'buyingOffice' },
+    { label: 'Buying + Assay', value: 'buyingAssay' },
+    { label: 'Buying + Smelting', value: 'buyingSmelting' },
+    { label: 'Refinery', value: 'refinery' },
+    { label: 'Processing / Recovery', value: 'processingRecovery' },
+    { label: 'Precious Minerals Laboratory', value: 'preciousMineralsLab' },
+    { label: 'Combined Operation', value: 'combinedOperation' },
+  ],
+
+  mast: [
+    { label: 'New Telecom Mast', value: 'newTelecomMast' },
+    { label: 'Rooftop Installation', value: 'rooftopInstallation' },
+    { label: 'Co-location', value: 'colocation' },
+    { label: 'Tower Upgrade', value: 'towerUpgrade' },
+    { label: 'Communication Equipment Site', value: 'communicationEquipmentSite' },
+  ],
+
+  car_wash: [
+    { label: 'Conventional Car Wash', value: 'conventionalCarWash' },
+    { label: 'Automated Car Wash', value: 'automatedCarWash' },
+    { label: 'Vehicle Detailing', value: 'vehicleDetailing' },
+    { label: 'Car Wash + Vulcanising', value: 'carWashVulcanising' },
+    { label: 'Car Wash + Minor Servicing', value: 'carWashMinorServicing' },
+  ],
+
+  agriculture: [
+    { label: 'Poultry Farm', value: 'poultryFarm' },
+    { label: 'Piggery', value: 'piggery' },
+    { label: 'Livestock Farm', value: 'livestockFarm' },
+    { label: 'Fish Farm', value: 'fishFarm' },
+    { label: 'Feed Mill', value: 'feedMill' },
+    { label: 'Crop Production', value: 'cropProduction' },
+    { label: 'Abattoir / Slaughterhouse', value: 'abattoir' },
+    { label: 'Other Agriculture', value: 'otherAgriculture' },
+  ],
+};
 
 function inferSectorFromRoute(
   categoryName?: string,
   inspectionTypeName?: string
 ) {
+  const direct = normalizeSectorKey(`${categoryName ?? ''} ${inspectionTypeName ?? ''}`, false);
+  if (direct) return direct;
+
   const source = `${categoryName ?? ''} ${inspectionTypeName ?? ''}`
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ');
@@ -305,10 +484,38 @@ const {
   draftId?: string;
 }>();
 
+const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+const [leadOfficerId, setLeadOfficerId] = useState<string | null>(null);
   const [values, setValues] = useState<FormValues>(initialValues);
   const [selectedSector, setSelectedSector] = useState(() =>
     inferSectorFromRoute(categoryName, inspectionTypeName)
   );
+  const [selectedSubtype, setSelectedSubtype] = useState('');
+  const [sectorFormAnswers, setSectorFormAnswers] = useState<Record<string, unknown>>({});
+  const [sectorQuestionEvidence, setSectorQuestionEvidence] = useState<Record<string, InspectionPhoto[]>>({});
+  const [activeSectorSectionIndex, setActiveSectorSectionIndex] = useState(0);
+  const [complianceTemplate, setComplianceTemplate] = useState<MobileComplianceTemplate | null>(null);
+  const [complianceTemplateLoading, setComplianceTemplateLoading] = useState(false);
+  const [complianceAnswers, setComplianceAnswers] = useState<Record<string, string>>({});
+  const [complianceNotes, setComplianceNotes] = useState<Record<string, string>>({});
+  const [complianceQuestionEvidence, setComplianceQuestionEvidence] = useState<Record<string, InspectionPhoto[]>>({});
+  const [activeComplianceSectionIndex, setActiveComplianceSectionIndex] = useState(0);
+const contractSubtypeOptions =
+  getSubtypeOptionsForSector(
+    selectedSector
+  );
+
+const screeningSubtypeOptions =
+  selectedSector ===
+  'manufacturing'
+    ? SCREENING_SUBTYPE_OPTIONS[
+        'manufacturing'
+      ] ?? []
+    : contractSubtypeOptions.length > 0
+      ? contractSubtypeOptions
+      : SCREENING_SUBTYPE_OPTIONS[
+          selectedSector
+        ] ?? [];
   const [activeDraftId, setActiveDraftId] = useState<string | null>(
   draftId ?? null
 );
@@ -318,10 +525,71 @@ const [currentStep, setCurrentStep] = useState(1);
 
 const workflow = inspectionTypeName ?? 'Inspection';
 
+const activeSectorFormSchema =
+  workflow === 'Existing Undertaking Screening'
+    ? getMobileSectorFormSchema(selectedSector)
+    : null;
+const activeSectorQuestions =
+  activeSectorFormSchema?.sections.flatMap((section) => section.questions) ?? [];
+const answeredSectorQuestionCount = activeSectorQuestions.filter((question) => {
+  const value = sectorFormAnswers[question.key];
+  return value !== null && value !== undefined && String(value).trim() !== '';
+}).length;
+const sectorQuestionSections =
+  activeSectorFormSchema?.sections ?? [];
+
+const activeSectorQuestionSection =
+  sectorQuestionSections[Math.min(activeSectorSectionIndex, Math.max(0, sectorQuestionSections.length - 1))];
+const complianceSections = complianceTemplate?.sections ?? [];
+const complianceQuestions = complianceTemplate?.questions ?? [];
+const activeComplianceSection =
+  complianceSections[Math.min(activeComplianceSectionIndex, Math.max(0, complianceSections.length - 1))];
+const activeComplianceQuestions = activeComplianceSection
+  ? complianceQuestions.filter(
+      (question) => String(question.section_id) === String(activeComplianceSection.id)
+    )
+  : [];
+const answeredComplianceQuestionCount = complianceQuestions.filter((question) => {
+  const key = String(question.question_key || question.id);
+  return Boolean(complianceAnswers[key] || complianceNotes[key] || complianceQuestionEvidence[key]?.length);
+}).length;
+
 const totalSteps =
   workflow === 'New Undertaking Screening'
     ? 7
-    : 3;
+    : workflow === 'Existing Undertaking Screening' &&
+        selectedSector === 'healthcare'
+      ? 6
+      : workflow === 'Existing Undertaking Screening' &&
+          selectedSector === 'hospitality'
+        ? 10
+        : workflow === 'Existing Undertaking Screening' &&
+            selectedSector === 'fuel_service_station'
+          ? 6
+          : workflow === 'Existing Undertaking Screening' &&
+              selectedSector === 'lpg'
+            ? 6
+            : workflow === 'Existing Undertaking Screening' &&
+                selectedSector === 'agrochemical'
+              ? 6
+              : workflow ===
+    'Existing Undertaking Screening' &&
+    (
+      selectedSector ===
+        'infrastructure' ||
+      selectedSector ===
+        'mining_support'
+    )
+  ? 6
+                : workflow === 'Existing Undertaking Screening' &&
+                    selectedSector === 'car_wash'
+                  ? 6
+                  : workflow === 'Existing Undertaking Screening' &&
+                      selectedSector === 'mast'
+                    ? 6
+                    : workflow === 'Existing Undertaking Screening'
+                      ? 7
+                      : 3;
 
     const screeningStepTitles = [
   'Basic Details',
@@ -346,18 +614,91 @@ const currentStepTitle =
     };
   }, [workflow]);
 
+ const isHealthcareExisting =
+  workflowConfig.isExistingScreening &&
+  selectedSector === 'healthcare';
+
+const isHospitalityExisting =
+  workflowConfig.isExistingScreening &&
+  selectedSector === 'hospitality';
+
+const isFuelStationExisting =
+  workflowConfig.isExistingScreening &&
+  selectedSector === 'fuel_service_station';
+
+const isLpgExisting =
+  workflowConfig.isExistingScreening &&
+  selectedSector === 'lpg';
+
+const isAgrochemicalExisting =
+  workflowConfig.isExistingScreening &&
+  selectedSector === 'agrochemical';
+
+const isInfrastructureExisting =
+  workflowConfig.isExistingScreening &&
+  selectedSector === 'infrastructure';
+  const isMiningSupportExisting =
+  workflowConfig.isExistingScreening &&
+  selectedSector === 'mining_support';
+
+const isCarWashExisting =
+  workflowConfig.isExistingScreening &&
+  selectedSector === 'car_wash';
+
+const isMastExisting =
+  workflowConfig.isExistingScreening &&
+  selectedSector === 'mast';
+
+const isCustomExisting =
+  isHealthcareExisting ||
+  isHospitalityExisting ||
+  isFuelStationExisting ||
+  isLpgExisting ||
+  isAgrochemicalExisting ||
+  isInfrastructureExisting ||
+  isMiningSupportExisting ||
+  isCarWashExisting ||
+  isMastExisting;
+
+const isStandardExistingTemplate =
+  workflowConfig.isExistingScreening &&
+  [
+    'actual_mining',
+    'manufacturing',
+    'gold_buying',
+    'agriculture',
+  ].includes(selectedSector);
+
+const usesStandardScreeningTemplate =
+  workflowConfig.isNewScreening ||
+  isStandardExistingTemplate;
+
+const activeSectorTheme =
+  getSectorTheme(selectedSector);
+
+const activeFormAccent =
+  activeSectorTheme.accent;
+
+const activeFormHighlight =
+  activeSectorTheme.highlight;
+
+
   const [latitude, setLatitude] = useState<number | null>(null);
 const [longitude, setLongitude] = useState<number | null>(null);
 const [capturingLocation, setCapturingLocation] = useState(false);
-const [inspectionPhotos, setInspectionPhotos] = useState<
-  InspectionPhoto[]
->([]);
+
 
 const [isSubmitting, setIsSubmitting] = useState(false);
 const [activeDateField, setActiveDateField] =
   useState<DateFieldName | null>(null);
 
 const [selectedDate, setSelectedDate] = useState(new Date());
+
+const [activeSectorDateKey, setActiveSectorDateKey] =
+  useState<string | null>(null);
+
+const [selectedSectorDate, setSelectedSectorDate] =
+  useState(new Date());
 
 const signatureRef = useRef<any>(null);
 
@@ -373,6 +714,8 @@ const [officer2Signature, setOfficer2Signature] =
   const [showCollaboratorModal, setShowCollaboratorModal] =
   useState(false);
 
+
+
 const [officerSearch, setOfficerSearch] = useState('');
 
 const [officerResults, setOfficerResults] = useState<
@@ -383,19 +726,124 @@ const [collaborators, setCollaborators] = useState<
   InspectionCollaborator[]
 >([]);
 
+ const requiredCollaborators = collaborators.filter(
+  (collaborator) =>
+    collaborator.can_sign === true &&
+    collaborator.participation_status !== 'declined' &&
+    collaborator.participation_status !== 'removed'
+);
+
+const pendingRequiredCollaborators = requiredCollaborators.filter(
+  (collaborator) =>
+    !collaborator.signed_at
+);
+
+const canSubmitForReview =
+  Boolean(officer1Signature) &&
+  pendingRequiredCollaborators.length === 0;
+
+const isFinalSubmissionStep =
+  workflowConfig.isNewScreening &&
+  currentStep === totalSteps;
+
+   const isLeadOfficer =
+  Boolean(currentUserId) &&
+  Boolean(leadOfficerId) &&
+  currentUserId === leadOfficerId;
+
+  const currentUserCollaborator = collaborators.find(
+  (collaborator) =>
+    collaborator.officer_id === currentUserId
+);
+
+const canCurrentUserSignAsCollaborator =
+  currentUserCollaborator?.can_sign === true &&
+  currentUserCollaborator.participation_status === 'accepted';
+
 const [loadingOfficers, setLoadingOfficers] =
   useState(false);
 
 const [addingCollaboratorId, setAddingCollaboratorId] =
   useState<string | null>(null);
 
-  
+
+
+
 
 useEffect(() => {
   if (activeDraftId) {
     loadDraft();
   }
 }, [activeDraftId]);
+
+useEffect(() => {
+  let mounted = true;
+
+  async function loadCurrentUser() {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (mounted) {
+      setCurrentUserId(user?.id ?? null);
+    }
+  }
+
+  loadCurrentUser();
+
+  return () => {
+    mounted = false;
+  };
+}, []);
+
+useEffect(() => {
+  setActiveSectorSectionIndex(0);
+
+  if (
+    workflow ===
+    'Existing Undertaking Screening'
+  ) {
+    setCurrentStep(1);
+  }
+}, [selectedSector, workflow]);
+
+useEffect(() => {
+  let mounted = true;
+
+  async function loadComplianceTemplate() {
+    if (!workflowConfig.isCompliance || !selectedSector) {
+      setComplianceTemplate(null);
+      return;
+    }
+
+    try {
+      setComplianceTemplateLoading(true);
+      const template = await loadComplianceTemplateForMobile({
+        sector: selectedSector,
+        inspectionType: 'compliance_monitoring',
+      });
+      if (mounted) {
+        setComplianceTemplate(template);
+        setActiveComplianceSectionIndex(0);
+      }
+    } catch (error) {
+      console.warn('Compliance template load failed:', error);
+      if (mounted) {
+        setComplianceTemplate(null);
+      }
+    } finally {
+      if (mounted) {
+        setComplianceTemplateLoading(false);
+      }
+    }
+  }
+
+  loadComplianceTemplate();
+
+  return () => {
+    mounted = false;
+  };
+}, [selectedSector, workflowConfig.isCompliance]);
 
   function updateField(field: keyof FormValues, value: string) {
     setValues((current) => ({
@@ -404,12 +852,17 @@ useEffect(() => {
     }));
   }
 
-  async function loadDraft() {
+async function loadDraft() {
   try {
-    const { data, error } = await supabase
-      .from('inspections')
-      .select(`
+    let data: Record<string, any> | null = null;
+
+    try {
+      const { data: serverDraft, error } = await supabase
+        .from('inspections')
+        .select(`
         inspection_id,
+        user_id,
+        officer_id,
         site_name,
         operator_name,
         sector,
@@ -424,21 +877,87 @@ photos,
         recommendations,
         workflow_data
       `)
-     .eq('inspection_id', activeDraftId)
-      .single();
+        .eq('inspection_id', activeDraftId)
+        .single();
 
-    if (error) {
-      throw error;
+      if (error) {
+        throw error;
+      }
+
+      data = serverDraft;
+    } catch (serverError) {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      const localDraft =
+        user && activeDraftId
+          ? await loadOfflineDraft(user.id, activeDraftId)
+          : null;
+
+      if (!localDraft) {
+        throw serverError;
+      }
+
+      data = localDraft.payload as Record<string, any>;
     }
 
-    const workflowData = data.workflow_data ?? {};
-    setSelectedSector(
-      String(
-        workflowData.sector ||
-          data.sector ||
-          inferSectorFromRoute(categoryName, data.inspection_type)
-      )
-    );
+    if (!data) {
+      throw new Error('Draft not found.');
+    }
+
+const workflowData = data.workflow_data ?? {};
+setSectorFormAnswers(flattenSectorAnswers(workflowData));
+setSectorQuestionEvidence(workflowData.screening_question_evidence || {});
+const complianceChecklist = workflowData.compliance_checklist || {};
+const restoredComplianceResponses = Array.isArray(complianceChecklist.responses)
+  ? complianceChecklist.responses
+  : [];
+setComplianceAnswers(
+  Object.fromEntries(
+    restoredComplianceResponses.map((response: Record<string, unknown>) => [
+      String(response.question_key || response.question_id),
+      String(response.answer || ''),
+    ])
+  )
+);
+setComplianceNotes(
+  Object.fromEntries(
+    restoredComplianceResponses.map((response: Record<string, unknown>) => [
+      String(response.question_key || response.question_id),
+      String(response.note || ''),
+    ])
+  )
+);
+setComplianceQuestionEvidence(
+  Object.fromEntries(
+    restoredComplianceResponses.map((response: Record<string, unknown>) => [
+      String(response.question_key || response.question_id),
+      (Array.isArray(response.evidence_ids) ? response.evidence_ids : []).map((evidenceId) => ({
+        id: String(evidenceId),
+        uri: '',
+        fileName: String(evidenceId).split('/').pop() || 'evidence.jpg',
+        mimeType: 'image/jpeg',
+      })),
+    ])
+  )
+);
+
+// Restore the lead officer for this saved inspection.
+setLeadOfficerId(data.officer_id ?? data.user_id ?? null);
+
+const restoredSector = normalizeSectorKey(
+  workflowData.sector ||
+    data.sector ||
+    inferSectorFromRoute(categoryName, data.inspection_type)
+);
+
+setSelectedSector(restoredSector);
+
+setSelectedSubtype(
+  normalizeSubtypeKey(restoredSector, workflowData.undertaking_subtype || '')
+);
+
+
     const storedOfficer1Signature =
   workflowData.officer1Signature as
     | StoredOfficerSignature
@@ -482,38 +1001,6 @@ if (storedOfficer2Signature?.storagePath) {
 }
     setLatitude(data.gps_latitude ?? null);
 setLongitude(data.gps_longitude ?? null);
-
-if (data.photos) {
-  try {
-    const storedPhotos = JSON.parse(
-      data.photos
-    ) as UploadedInspectionPhoto[];
-
-    const restoredPhotos: InspectionPhoto[] =
-      storedPhotos.map((storedPhoto) => {
-        const { data: publicUrlData } = supabase.storage
-          .from('inspection_photos')
-          .getPublicUrl(storedPhoto.path);
-
-        return {
-          id: storedPhoto.path,
-          uri: publicUrlData.publicUrl,
-          fileName: storedPhoto.fileName,
-          mimeType: storedPhoto.mimeType,
-        };
-      });
-
-    setInspectionPhotos(restoredPhotos);
-  } catch (photoError) {
-    console.error(
-      'Could not restore photos:',
-      photoError
-    );
-    setInspectionPhotos([]);
-  }
-} else {
-  setInspectionPhotos([]);
-}
 
 
 
@@ -751,7 +1238,11 @@ function goToPreviousStep() {
 }
 
 function handlePrimaryAction() {
-  if (workflowConfig.isNewScreening && currentStep < totalSteps) {
+  if (
+    (workflowConfig.isNewScreening ||
+      workflowConfig.isExistingScreening) &&
+    currentStep < totalSteps
+  ) {
     goToNextStep();
     return;
   }
@@ -781,6 +1272,105 @@ async function captureLocation() {
     setLatitude(position.coords.latitude);
     setLongitude(position.coords.longitude);
 
+    if (isHealthcareExisting) {
+  updateSectorFormAnswer(
+    'gps',
+    `${position.coords.latitude}, ${position.coords.longitude}`
+  );
+}
+
+if (isHospitalityExisting) {
+  updateSectorFormAnswer(
+    'geo_coordinates',
+    `${position.coords.latitude}, ${position.coords.longitude}`
+  );
+
+  updateSectorFormAnswer(
+    'gps_latitude',
+    position.coords.latitude
+  );
+
+  updateSectorFormAnswer(
+    'gps_longitude',
+    position.coords.longitude
+  );
+}
+
+if (isFuelStationExisting) {
+  updateSectorFormAnswer(
+    'gps_latitude',
+    position.coords.latitude
+  );
+
+  updateSectorFormAnswer(
+    'gps_longitude',
+    position.coords.longitude
+  );
+}
+
+if (isLpgExisting) {
+  updateSectorFormAnswer(
+    'gps_latitude',
+    position.coords.latitude
+  );
+
+  updateSectorFormAnswer(
+    'gps_longitude',
+    position.coords.longitude
+  );
+}
+
+if (isAgrochemicalExisting) {
+  updateSectorFormAnswer(
+    'gps_location',
+    `${position.coords.latitude}, ${position.coords.longitude}`
+  );
+
+  updateSectorFormAnswer(
+    'gps_latitude',
+    position.coords.latitude
+  );
+
+  updateSectorFormAnswer(
+    'gps_longitude',
+    position.coords.longitude
+  );
+}
+
+if (isInfrastructureExisting) {
+  updateSectorFormAnswer(
+    'geo_coordinates',
+    `${position.coords.latitude}, ${position.coords.longitude}`
+  );
+
+  updateSectorFormAnswer(
+    'gps_latitude',
+    position.coords.latitude
+  );
+
+  updateSectorFormAnswer(
+    'gps_longitude',
+    position.coords.longitude
+  );
+}
+
+if (isCarWashExisting) {
+  updateSectorFormAnswer(
+    'geo_coordinates',
+    `${position.coords.latitude}, ${position.coords.longitude}`
+  );
+
+  updateSectorFormAnswer(
+    'gps_latitude',
+    position.coords.latitude
+  );
+
+  updateSectorFormAnswer(
+    'gps_longitude',
+    position.coords.longitude
+  );
+}
+
     Alert.alert(
       'Location captured',
       `Latitude: ${position.coords.latitude.toFixed(6)}\nLongitude: ${position.coords.longitude.toFixed(6)}`
@@ -799,113 +1389,6 @@ async function captureLocation() {
   }
 }
 
-async function chooseInspectionPhotos() {
-  try {
-    const permission =
-      await ImagePicker.requestMediaLibraryPermissionsAsync();
-
-    if (!permission.granted) {
-      Alert.alert(
-        'Photo permission required',
-        'Please allow photo access to select inspection evidence.'
-      );
-      return;
-    }
-
-  const result =
-  await ImagePicker.launchImageLibraryAsync({
-    mediaTypes: ['images'],
-    allowsMultipleSelection: false,
-    quality: 0.7,
-  });
-
-    if (result.canceled) {
-      return;
-    }
-
-    const asset = result.assets[0];
-
-const selectedPhoto: InspectionPhoto = {
-  id: `${Date.now()}-${Math.random()}`,
-  uri: asset.uri,
-  fileName:
-    asset.fileName ??
-    `inspection-${Date.now()}.jpg`,
-  mimeType: asset.mimeType ?? 'image/jpeg',
-};
-
-setInspectionPhotos((current) => [
-  ...current,
-  selectedPhoto,
-]);
-  } catch (error) {
-    console.error('Photo selection error:', error);
-
-    Alert.alert(
-      'Could not select photos',
-      error instanceof Error
-        ? error.message
-        : 'An unexpected error occurred.'
-    );
-  }
-}
-
-function removeInspectionPhoto(photoId: string) {
-  setInspectionPhotos((current) =>
-    current.filter((photo) => photo.id !== photoId)
-  );
-}
-
-async function uploadInspectionPhotos(
-  inspectionId: string
-): Promise<UploadedInspectionPhoto[]> {
-  const uploadedPhotos: UploadedInspectionPhoto[] = [];
-
-  for (const photo of inspectionPhotos) {
-    // Do not upload a photo again if it already came from Supabase.
-    if (
-      photo.uri.startsWith('http://') ||
-      photo.uri.startsWith('https://')
-    ) {
-      uploadedPhotos.push({
-        path: photo.id,
-        fileName: photo.fileName,
-        mimeType: photo.mimeType,
-      });
-      continue;
-    }
-
-    const extension =
-      photo.fileName.split('.').pop()?.toLowerCase() || 'jpg';
-
-    const storagePath =
-      `${inspectionId}/${Date.now()}-${Math.random()
-        .toString(36)
-        .slice(2)}.${extension}`;
-
-    const file = new File(photo.uri);
-    const fileData = await file.arrayBuffer();
-
-    const { error } = await supabase.storage
-      .from('inspection_photos')
-      .upload(storagePath, fileData, {
-        contentType: photo.mimeType,
-        upsert: false,
-      });
-
-    if (error) {
-      throw error;
-    }
-
-    uploadedPhotos.push({
-      path: storagePath,
-      fileName: photo.fileName,
-      mimeType: photo.mimeType,
-    });
-  }
-
-  return uploadedPhotos;
-}
 
 function formatDate(date: Date) {
   const year = date.getFullYear();
@@ -989,31 +1472,60 @@ function confirmIOSDate() {
   closeDatePicker();
 }
 
+function openSectorDatePicker(questionKey: string) {
+  const currentValue = sectorFormAnswers[questionKey];
 
-
-function clearOfficerSignature(officer: SignatureOfficer) {
-  Alert.alert(
-    'Remove signature?',
-    'The saved signature preview will be removed.',
-    [
-      {
-        text: 'Cancel',
-        style: 'cancel',
-      },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: () => {
-          if (officer === 'officer1') {
-            setOfficer1Signature(null);
-          } else {
-            setOfficer2Signature(null);
-          }
-        },
-      },
-    ]
+  setActiveSectorDateKey(questionKey);
+  setSelectedSectorDate(
+    getStoredDate(
+      currentValue === null || currentValue === undefined
+        ? ''
+        : String(currentValue)
+    )
   );
 }
+
+function closeSectorDatePicker() {
+  setActiveSectorDateKey(null);
+}
+
+function handleSectorDateChange(
+  event: DateTimePickerEvent,
+  date?: Date
+) {
+  if (event.type === 'dismissed') {
+    closeSectorDatePicker();
+    return;
+  }
+
+  if (!date || !activeSectorDateKey) {
+    return;
+  }
+
+  setSelectedSectorDate(date);
+
+  if (Platform.OS === 'android') {
+    updateSectorFormAnswer(
+      activeSectorDateKey,
+      formatDate(date)
+    );
+    closeSectorDatePicker();
+  }
+}
+
+function confirmIOSSectorDate() {
+  if (!activeSectorDateKey) {
+    return;
+  }
+
+  updateSectorFormAnswer(
+    activeSectorDateKey,
+    formatDate(selectedSectorDate)
+  );
+  closeSectorDatePicker();
+}
+
+
 
 function setOfficerSignature(
   officer: SignatureOfficer,
@@ -1141,9 +1653,7 @@ async function uploadOfficerSignature(
   const extension =
     signature.fileName.split('.').pop()?.toLowerCase() || 'png';
 
-  const storagePath =
-    `${inspectionId}/signatures/` +
-    `${officer}-${Date.now()}.${extension}`;
+  const storagePath = `${inspectionId}/signatures/${officer}.${extension}`;
 
   let base64: string;
 
@@ -1158,7 +1668,7 @@ async function uploadOfficerSignature(
     .from('inspection_photos')
     .upload(storagePath, decode(base64), {
       contentType: signature.mimeType || 'image/png',
-      upsert: false,
+      upsert: true,
     });
 
   if (error) {
@@ -1237,6 +1747,9 @@ async function loadCollaborators(
         id,
         officer_id,
         role,
+        can_sign,
+        signature_data,
+        signed_at,
         participation_status,
        officer_profiles!inspection_collaborators_officer_id_fkey (
   id,
@@ -1381,14 +1894,23 @@ async function removeCollaborator(
 }
 
  async function saveDraft() {
+  let offlineDraftPayload: Record<string, unknown> | null = null;
+  let offlineDraftInspectionId = activeDraftId || '';
+  let offlineUserId = '';
+  let pendingComplianceResponses: MobileComplianceAnswerDraft[] = [];
+
   try {
     if (
-      (workflowConfig.isNewScreening || workflowConfig.isExistingScreening) &&
+      (workflowConfig.isNewScreening ||
+        workflowConfig.isExistingScreening ||
+        workflowConfig.isCompliance) &&
       !selectedSector
     ) {
       Alert.alert(
         'Select sector',
-        'Choose the undertaking sector so the desktop portal opens the correct EPA screening form.'
+        workflowConfig.isCompliance
+          ? 'Choose the compliance sector so the mobile app loads the matching desktop checklist template.'
+          : 'Choose the undertaking sector so the desktop portal opens the correct EPA screening form.'
       );
       return;
     }
@@ -1410,16 +1932,267 @@ async function removeCollaborator(
       return;
     }
 
+    offlineUserId = user.id;
+    const draftInspectionId =
+      activeDraftId || createStableInspectionId();
+    offlineDraftInspectionId = draftInspectionId;
+    const canonicalSector = normalizeSectorKey(selectedSector);
+    const canonicalSubtype = normalizeSubtypeKey(
+      canonicalSector,
+      selectedSubtype
+    );
+    const canonicalInspectionType = normalizeInspectionType(
+      inspectionTypeName ?? workflow
+    );
+    const canonicalFormType =
+      formTypeForInspectionType(canonicalInspectionType) ||
+      (workflow === 'New Undertaking Screening'
+        ? 'new_undertaking_screening'
+        : workflow === 'Existing Undertaking Screening'
+          ? 'existing_undertaking_screening'
+          : '');
+      const resolvedSiteName =
+  canonicalSector === 'agrochemical'
+    ? String(
+        sectorFormAnswers.company_name ??
+          values.siteName ??
+          ''
+      ).trim()
+    : canonicalSector === 'car_wash'
+      ? String(
+          sectorFormAnswers.car_wash_name ??
+            values.siteName ??
+            ''
+        ).trim()
+      : canonicalSector === 'infrastructure'
+        ? String(
+            sectorFormAnswers.facility_name ??
+              values.siteName ??
+              ''
+          ).trim()
+        : canonicalSector === 'fuel_service_station' ||
+            canonicalSector === 'lpg'
+          ? String(
+              sectorFormAnswers.service_station_name ??
+                values.siteName ??
+                ''
+            ).trim()
+          : canonicalSector === 'hospitality'
+            ? String(
+                sectorFormAnswers.hospitality_name ??
+                  values.siteName ??
+                  ''
+              ).trim()
+            : canonicalSector === 'healthcare'
+              ? String(
+                  sectorFormAnswers.healthcare_name ??
+                    values.siteName ??
+                    ''
+                ).trim()
+              : values.siteName.trim();
+
+const resolvedOperatorName =
+  canonicalSector === 'car_wash'
+    ? String(
+        sectorFormAnswers.management_company ??
+          sectorFormAnswers.contact_person ??
+          values.operatorName ??
+          ''
+      ).trim()
+    : canonicalSector === 'infrastructure'
+      ? String(
+          sectorFormAnswers.management_company ??
+            sectorFormAnswers.contact_person ??
+            values.operatorName ??
+            ''
+        ).trim()
+      : canonicalSector === 'fuel_service_station' ||
+          canonicalSector === 'lpg' ||
+          canonicalSector === 'hospitality' ||
+          canonicalSector === 'healthcare' ||
+          canonicalSector === 'agrochemical'
+        ? String(
+            sectorFormAnswers.contact_person ??
+              values.operatorName ??
+              ''
+          ).trim()
+        : values.operatorName.trim();
+
+const resolvedContactNumber =
+  canonicalSector === 'car_wash'
+    ? String(
+        sectorFormAnswers.tel ??
+          values.contactNumber ??
+          ''
+      ).trim()
+    : canonicalSector === 'infrastructure'
+      ? String(
+          sectorFormAnswers.tel ??
+            values.contactNumber ??
+            ''
+        ).trim()
+      : canonicalSector === 'agrochemical'
+        ? String(
+            sectorFormAnswers.contact_number ??
+              sectorFormAnswers.telephone_fax ??
+              values.contactNumber ??
+              ''
+          ).trim()
+        : canonicalSector === 'fuel_service_station' ||
+            canonicalSector === 'lpg'
+          ? String(
+              sectorFormAnswers.telephone ??
+                values.contactNumber ??
+                ''
+            ).trim()
+          : canonicalSector === 'hospitality' ||
+              canonicalSector === 'healthcare'
+            ? String(
+                sectorFormAnswers.tel ??
+                  values.contactNumber ??
+                  ''
+              ).trim()
+            : values.contactNumber.trim();
+
+const resolvedDistrict =
+  canonicalSector === 'car_wash'
+    ? String(
+        sectorFormAnswers.district ??
+          values.district ??
+          ''
+      ).trim()
+    : canonicalSector === 'infrastructure'
+      ? String(
+          sectorFormAnswers.municipality_district ??
+            values.district ??
+            ''
+        ).trim()
+      : canonicalSector === 'agrochemical'
+        ? String(
+            sectorFormAnswers.district ??
+              values.district ??
+              ''
+          ).trim()
+        : canonicalSector === 'fuel_service_station' ||
+            canonicalSector === 'hospitality' ||
+            canonicalSector === 'lpg'
+          ? String(
+              sectorFormAnswers.location ??
+                values.district ??
+                ''
+            ).trim()
+          : canonicalSector === 'healthcare'
+            ? String(
+                sectorFormAnswers.facility_district ??
+                  values.district ??
+                  ''
+              ).trim()
+            : values.district.trim();
+
+const resolvedTown =
+  canonicalSector === 'car_wash'
+    ? String(
+        sectorFormAnswers.town ??
+          sectorFormAnswers.facility_location ??
+          values.town ??
+          ''
+      ).trim()
+    : canonicalSector === 'infrastructure'
+      ? String(
+          sectorFormAnswers.town ??
+            values.town ??
+            ''
+        ).trim()
+      : canonicalSector === 'agrochemical'
+        ? String(
+            sectorFormAnswers.town ??
+              values.town ??
+              ''
+          ).trim()
+        : canonicalSector === 'fuel_service_station' ||
+            canonicalSector === 'hospitality' ||
+            canonicalSector === 'lpg'
+          ? String(
+              sectorFormAnswers.location ??
+                values.town ??
+                ''
+            ).trim()
+          : canonicalSector === 'healthcare'
+            ? String(
+                sectorFormAnswers.town ??
+                  values.town ??
+                  ''
+              ).trim()
+            : values.town.trim();
+
+const screeningCodeNumber =
+  Array.from(draftInspectionId).reduce(
+    (hash, character) =>
+      (hash * 31 + character.charCodeAt(0)) %
+      10000,
+    0
+  );
+
+const resolvedInspectionCode =
+  `EPA-SCR-${new Date().getFullYear()}-${String(
+    screeningCodeNumber
+  ).padStart(4, '0')}`;
+
+    const sectorEvidenceIdsByQuestion = Object.fromEntries(
+      Object.entries(sectorQuestionEvidence).map(([questionKey, evidenceItems]) => [
+        questionKey,
+        evidenceItems.map((item) =>
+          getDeterministicQuestionEvidencePath({
+            inspectionId: draftInspectionId,
+            questionKey,
+            assetId: item.id,
+            extension: item.fileName.split('.').pop()?.toLowerCase() || 'jpg',
+          })
+        ),
+      ])
+    );
+    const complianceEvidenceIdsByQuestion = Object.fromEntries(
+      Object.entries(complianceQuestionEvidence).map(([questionKey, evidenceItems]) => [
+        questionKey,
+        evidenceItems.map((item) =>
+          getDeterministicQuestionEvidencePath({
+            inspectionId: draftInspectionId,
+            questionKey,
+            assetId: item.id,
+            extension: item.fileName.split('.').pop()?.toLowerCase() || 'jpg',
+          })
+        ),
+      ])
+    );
+    const complianceResponses =
+      complianceTemplate && workflowConfig.isCompliance
+        ? buildMobileComplianceAnswers({
+            template: complianceTemplate,
+            answers: complianceAnswers,
+            notes: complianceNotes,
+            evidenceByQuestion: complianceEvidenceIdsByQuestion,
+            capturedBy: user.id,
+          })
+        : [];
+    pendingComplianceResponses = complianceResponses;
+
+
     const draftPayload = {
-      category_id: categoryId ?? null,
-      inspection_type_id: inspectionTypeId ?? null,
-      inspection_type: inspectionTypeName ?? null,
-      sector: selectedSector || null,
-      site_name: values.siteName.trim() || null,
-      operator_name: values.operatorName.trim() || null,
-      district: values.district.trim() || null,
-      town: values.town.trim() || null,
-      contact_number: values.contactNumber.trim() || null,
+     inspection_id: draftInspectionId,
+inspection_code: resolvedInspectionCode,
+
+category_id: categoryId ?? null,
+inspection_type_id: inspectionTypeId ?? null,
+inspection_type: inspectionTypeName ?? null,
+
+sector: canonicalSector || null,
+
+site_name: resolvedSiteName || null,
+operator_name: resolvedOperatorName || null,
+district: resolvedDistrict || null,
+town: resolvedTown || null,
+contact_number: resolvedContactNumber || null,
+
       gps_latitude: latitude,
 gps_longitude: longitude,
       status: 'draft',
@@ -1427,15 +2200,14 @@ gps_longitude: longitude,
       officer_id: user.id,
       notes: values.observations.trim() || null,
       recommendations: values.recommendations.trim() || null,
-      workflow_data: {
-  sector: selectedSector,
-  form_type:
-    workflow === 'New Undertaking Screening'
-      ? 'new_undertaking_screening'
-      : workflow === 'Existing Undertaking Screening'
-        ? 'existing_undertaking_screening'
-        : '',
-  inspection_type: inspectionTypeName ?? null,
+      workflow_data: mergeSectorAnswersIntoWorkflowData({
+  schema_version: WORKFLOW_SCHEMA_VERSION,
+  sector: canonicalSector,
+  undertaking_subtype: canonicalSubtype,
+  form_type: canonicalFormType,
+  screening_type: canonicalInspectionType,
+  inspection_type: canonicalInspectionType,
+  inspection_type_label: inspectionTypeName ?? null,
   registrationFileNo: values.registrationFileNo,
   receiptDate: values.receiptDate,
   inspectionDate: values.inspectionDate,
@@ -1502,25 +2274,44 @@ gps_longitude: longitude,
 
   officer1Name: values.officer1Name,
   officer1Date: values.officer1Date,
-  officer2Name: values.officer2Name,
-  officer2Date: values.officer2Date,
+
 
   existingOperations: values.existingOperations,
   complianceFindings: values.complianceFindings,
   correctiveAction: values.correctiveAction,
   complaintSource: values.complaintSource,
   complaintDetails: values.complaintDetails,
-},
+  screening_question_evidence: sectorEvidenceIdsByQuestion,
+  compliance_checklist: complianceTemplate
+    ? {
+        template_id: complianceTemplate.templateId,
+        template_version: complianceTemplate.templateVersion,
+        cache_key: complianceTemplate.cacheKey,
+        sector: complianceTemplate.sector,
+        inspection_type: complianceTemplate.inspectionType,
+        source: complianceTemplate.source,
+        responses: complianceResponses,
+      }
+    : null,
+}, sectorFormAnswers),
       updated_at: new Date().toISOString(),
     };
 
-   let savedInspectionId = activeDraftId;
+    offlineDraftPayload = draftPayload;
+
+   let savedInspectionId = activeDraftId || draftInspectionId;
 let saveError = null;
 
 if (activeDraftId) {
+  const {
+    status: _status,
+    user_id: _userId,
+    officer_id: _officerId,
+    ...existingInspectionUpdate
+  } = draftPayload;
   const { error } = await supabase
     .from('inspections')
-    .update(draftPayload)
+    .update(existingInspectionUpdate)
     .eq('inspection_id', activeDraftId);
 
   saveError = error;
@@ -1534,36 +2325,16 @@ if (activeDraftId) {
   saveError = error;
 
   if (data?.inspection_id) {
-    savedInspectionId = data.inspection_id;
-    setActiveDraftId(data.inspection_id);
-  }
+  savedInspectionId = data.inspection_id;
+  setActiveDraftId(data.inspection_id);
+  setLeadOfficerId(user.id);
+}
 }
 
 if (saveError) {
   throw saveError;
 }
 
-
-
-if (
-  savedInspectionId &&
-  inspectionPhotos.length > 0
-) {
-  const uploadedPhotos =
-    await uploadInspectionPhotos(savedInspectionId);
-
-  const { error: photoSaveError } = await supabase
-    .from('inspections')
-    .update({
-      photos: JSON.stringify(uploadedPhotos),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('inspection_id', savedInspectionId);
-
-  if (photoSaveError) {
-    throw photoSaveError;
-  }
-}
 
 if (!savedInspectionId) {
   throw new Error('The inspection draft ID could not be created.');
@@ -1602,10 +2373,16 @@ if (signatureSaveError) {
   throw signatureSaveError;
 }
 
-if (uploadedOfficer1Signature) {
+if (isLeadOfficer && uploadedOfficer1Signature) {
   const { data: publicUrlData } = supabase.storage
     .from('inspection_photos')
     .getPublicUrl(uploadedOfficer1Signature.storagePath);
+
+  await saveMobileInspectionSignature({
+    inspectionId: savedInspectionId,
+    signatureData: publicUrlData.publicUrl,
+    signatureAsset: uploadedOfficer1Signature,
+  });
 
   setOfficer1Signature({
     uri: publicUrlData.publicUrl,
@@ -1620,6 +2397,40 @@ if (uploadedOfficer2Signature) {
     .from('inspection_photos')
     .getPublicUrl(uploadedOfficer2Signature.storagePath);
 
+  const currentUserCanSignAsCollaborator = collaborators.some(
+    (collaborator) =>
+      collaborator.officer_id === user.id &&
+      collaborator.can_sign === true &&
+      collaborator.participation_status !== 'declined'
+  );
+
+ if (
+  currentUserCanSignAsCollaborator &&
+  uploadedOfficer2Signature
+) {
+  const { data: collaboratorPublicUrlData } =
+    supabase.storage
+      .from('inspection_photos')
+      .getPublicUrl(
+        uploadedOfficer2Signature.storagePath
+      );
+
+  await saveMobileInspectionSignature({
+    inspectionId: savedInspectionId,
+    signatureData:
+      collaboratorPublicUrlData.publicUrl,
+    signatureAsset: uploadedOfficer2Signature,
+  });
+
+  setOfficer2Signature({
+    uri: collaboratorPublicUrlData.publicUrl,
+    fileName: uploadedOfficer2Signature.fileName,
+    mimeType: uploadedOfficer2Signature.mimeType,
+    storagePath:
+      uploadedOfficer2Signature.storagePath,
+  });
+}
+
   setOfficer2Signature({
     uri: publicUrlData.publicUrl,
     fileName: uploadedOfficer2Signature.fileName,
@@ -1627,6 +2438,21 @@ if (uploadedOfficer2Signature) {
     storagePath: uploadedOfficer2Signature.storagePath,
   });
 }
+
+await queueQuestionEvidenceForSync({
+  userId: user.id,
+  inspectionId: savedInspectionId,
+  evidenceByQuestion: {
+    ...sectorQuestionEvidence,
+    ...complianceQuestionEvidence,
+  },
+});
+
+await queueComplianceResponsesForSync({
+  userId: user.id,
+  inspectionId: savedInspectionId,
+  responses: pendingComplianceResponses,
+});
 
     Alert.alert(
       'Draft saved',
@@ -1636,6 +2462,112 @@ if (uploadedOfficer2Signature) {
     );
   } catch (error) {
     console.error('Error saving inspection draft:', error);
+
+    if (offlineDraftPayload && offlineUserId && offlineDraftInspectionId) {
+      try {
+        await enqueueInspectionDraft({
+          userId: offlineUserId,
+          inspectionId: offlineDraftInspectionId,
+          payload: offlineDraftPayload,
+        });
+
+        await queueQuestionEvidenceForSync({
+          userId: offlineUserId,
+          inspectionId: offlineDraftInspectionId,
+          evidenceByQuestion: {
+            ...sectorQuestionEvidence,
+            ...complianceQuestionEvidence,
+          },
+        });
+
+        await queueComplianceResponsesForSync({
+          userId: offlineUserId,
+          inspectionId: offlineDraftInspectionId,
+          responses: pendingComplianceResponses,
+        });
+
+        const signaturesToQueue = [
+          {
+            officerLabel: 'lead_officer',
+            officerId: offlineUserId,
+            signature: officer1Signature,
+            canSaveMetadata: true,
+          },
+          {
+            officerLabel: 'collaborator',
+            officerId: offlineUserId,
+            signature: officer2Signature,
+            canSaveMetadata: collaborators.some(
+              (collaborator) =>
+                collaborator.officer_id === offlineUserId &&
+                collaborator.can_sign === true &&
+                collaborator.participation_status !== 'declined'
+            ),
+          },
+        ].filter((item) => item.signature && item.canSaveMetadata);
+
+        for (const item of signaturesToQueue) {
+            const signature = item.signature!;
+            const extension =
+              signature.fileName.split('.').pop()?.toLowerCase() || 'png';
+            const signaturePath = getDeterministicSignaturePath({
+              inspectionId: offlineDraftInspectionId,
+              officerId: item.officerId,
+              extension,
+            });
+            const { data: publicUrlData } = supabase.storage
+              .from('inspection_photos')
+              .getPublicUrl(signaturePath);
+            const signatureAsset = {
+              bucket: 'inspection_photos',
+              path: signaturePath,
+              storagePath: signaturePath,
+              fileName: signature.fileName,
+              mimeType: signature.mimeType,
+              officerId: item.officerId,
+              role: item.officerLabel,
+            };
+
+            await enqueueOfflineAction({
+                userId: offlineUserId,
+                inspectionId: offlineDraftInspectionId,
+                action: 'UPLOAD_SIGNATURE',
+                payload: {
+                  officerId: item.officerId,
+                  localUri: signature.uri.startsWith('data:')
+                    ? undefined
+                    : signature.uri,
+                  signatureData: signature.uri.startsWith('data:')
+                    ? signature.uri
+                    : undefined,
+                  mimeType: signature.mimeType,
+                  extension,
+                  path: signaturePath,
+                },
+                idempotencyKey: `${offlineDraftInspectionId}:UPLOAD_SIGNATURE:${item.officerId}`,
+              });
+            await enqueueOfflineAction({
+                userId: offlineUserId,
+                inspectionId: offlineDraftInspectionId,
+                action: 'SAVE_SIGNATURE_METADATA',
+                payload: {
+                  signatureData: publicUrlData.publicUrl,
+                  signatureAsset,
+                },
+                idempotencyKey: `${offlineDraftInspectionId}:SAVE_SIGNATURE_METADATA:${item.officerId}`,
+              });
+        }
+
+        setActiveDraftId(offlineDraftInspectionId);
+        Alert.alert(
+          'Offline — changes saved on this device',
+          'This inspection could not reach Supabase, so it has been saved locally and will sync when you are online.'
+        );
+        return;
+      } catch (offlineError) {
+        console.error('Offline draft queue failed:', offlineError);
+      }
+    }
 
     Alert.alert(
       'Could not save draft',
@@ -1700,6 +2632,19 @@ function validateNewUndertakingSubmission() {
     setCurrentStep(1);
     return false;
   }
+
+if (
+  selectedSector &&
+  screeningSubtypeOptions.length > 0 &&
+  !selectedSubtype
+) {
+  Alert.alert(
+    'Missing information',
+    'Please select the undertaking subtype.'
+  );
+  setCurrentStep(1);
+  return false;
+}
 
   if (!values.undertakingType.trim()) {
     Alert.alert(
@@ -1767,6 +2712,522 @@ function validateNewUndertakingSubmission() {
   return true;
 }
 
+function validateHealthcareExistingSubmission() {
+  const text = (key: string) =>
+    String(
+      sectorFormAnswers[key] ?? ''
+    ).trim();
+
+  if (!text('healthcare_name')) {
+    Alert.alert(
+      'Missing information',
+      'Please enter the name of the healthcare facility.'
+    );
+
+    setCurrentStep(1);
+    return false;
+  }
+
+  if (!text('inspection_date')) {
+    Alert.alert(
+      'Missing information',
+      'Please enter the inspection date.'
+    );
+
+    setCurrentStep(1);
+    return false;
+  }
+
+  if (!text('contact_person')) {
+    Alert.alert(
+      'Missing information',
+      'Please enter the contact person.'
+    );
+
+    setCurrentStep(1);
+    return false;
+  }
+
+  if (
+    !text('location') &&
+    !text('town')
+  ) {
+    Alert.alert(
+      'Missing information',
+      'Please enter the healthcare facility location.'
+    );
+
+    setCurrentStep(1);
+    return false;
+  }
+
+  const healthcareTypes = [
+    'hospital',
+    'veterinary',
+    'clinic',
+    'polyclinic',
+    'medical_lab',
+    'traditional_healthcare',
+    'midwifery',
+    'health_post',
+    'mortuary',
+  ];
+
+  const typeSelected =
+    healthcareTypes.some(
+      (key) =>
+        sectorFormAnswers[key] === true
+    ) ||
+    Boolean(
+      text('other_healthcare_type')
+    );
+
+  if (!typeSelected) {
+    Alert.alert(
+      'Missing information',
+      'Please select the type of healthcare facility.'
+    );
+
+    setCurrentStep(2);
+    return false;
+  }
+
+  const recommendationSelected =
+    sectorFormAnswers.permit_granted ===
+      true ||
+    sectorFormAnswers
+      .certificate_granted === true ||
+    sectorFormAnswers
+      .further_assessment === true;
+
+  if (!recommendationSelected) {
+    Alert.alert(
+      'Missing information',
+      'Please select a recommendation.'
+    );
+
+    setCurrentStep(6);
+    return false;
+  }
+
+  return true;
+}
+
+function getMissingRequiredSignatures() {
+  const missing: string[] = [];
+
+  if (!officer1Signature) {
+    missing.push('Lead officer');
+  }
+
+  collaborators
+    .filter(
+      (collaborator) =>
+        collaborator.can_sign === true &&
+        collaborator.participation_status !== 'declined'
+    )
+    .forEach((collaborator) => {
+      if (!collaborator.signature_data && !collaborator.signed_at) {
+        missing.push(
+          collaborator.officer_profiles?.full_name ||
+            'Supporting officer'
+        );
+      }
+    });
+
+  return missing;
+}
+
+function updateSectorFormAnswer(
+  questionKey: string,
+  value: unknown
+) {
+  setSectorFormAnswers((current) => ({
+    ...current,
+    [questionKey]: value,
+  }));
+
+  const textValue =
+    typeof value === 'string'
+      ? value
+      : '';
+
+  // HEALTHCARE
+  if (isHealthcareExisting) {
+    if (questionKey === 'healthcare_name') {
+      setValues((current) => ({
+        ...current,
+        siteName: textValue,
+      }));
+    }
+
+    if (questionKey === 'contact_person') {
+      setValues((current) => ({
+        ...current,
+        operatorName: textValue,
+      }));
+    }
+
+    if (questionKey === 'tel') {
+      setValues((current) => ({
+        ...current,
+        contactNumber: textValue,
+      }));
+    }
+
+    if (questionKey === 'facility_district') {
+      setValues((current) => ({
+        ...current,
+        district: textValue,
+      }));
+    }
+
+    if (questionKey === 'town') {
+      setValues((current) => ({
+        ...current,
+        town: textValue,
+      }));
+    }
+
+    if (questionKey === 'inspection_date') {
+      setValues((current) => ({
+        ...current,
+        inspectionDate: textValue,
+      }));
+    }
+  }
+
+  // HOSPITALITY
+  if (isHospitalityExisting) {
+    if (questionKey === 'hospitality_name') {
+      setValues((current) => ({
+        ...current,
+        siteName: textValue,
+      }));
+    }
+
+    if (questionKey === 'management_company') {
+      setValues((current) => ({
+        ...current,
+        companyName: textValue,
+      }));
+    }
+
+    if (questionKey === 'contact_person') {
+      setValues((current) => ({
+        ...current,
+        operatorName: textValue,
+      }));
+    }
+
+    if (questionKey === 'tel') {
+      setValues((current) => ({
+        ...current,
+        contactNumber: textValue,
+      }));
+    }
+
+    if (questionKey === 'location') {
+      setValues((current) => ({
+        ...current,
+        district: textValue,
+        town: textValue,
+      }));
+    }
+  }
+
+  //FUELSTATION
+  if (isFuelStationExisting) {
+  const textValue =
+    typeof value === 'string'
+      ? value
+      : '';
+
+  if (questionKey === 'service_station_name') {
+    setValues((current) => ({
+      ...current,
+      siteName: textValue,
+    }));
+  }
+
+  if (questionKey === 'parent_oil_company') {
+    setValues((current) => ({
+      ...current,
+      companyName: textValue,
+    }));
+  }
+
+  if (questionKey === 'contact_person') {
+    setValues((current) => ({
+      ...current,
+      operatorName: textValue,
+    }));
+  }
+
+  if (questionKey === 'telephone') {
+    setValues((current) => ({
+      ...current,
+      contactNumber: textValue,
+    }));
+  }
+
+  if (questionKey === 'location') {
+    setValues((current) => ({
+      ...current,
+      district: textValue,
+      town: textValue,
+    }));
+  }
+
+  if (questionKey === 'inspection_date') {
+    setValues((current) => ({
+      ...current,
+      inspectionDate: textValue,
+    }));
+  }
+}
+
+// LPG
+if (isLpgExisting) {
+  if (questionKey === 'service_station_name') {
+    setValues((current) => ({
+      ...current,
+      siteName: textValue,
+    }));
+  }
+
+  if (questionKey === 'parent_oil_company') {
+    setValues((current) => ({
+      ...current,
+      companyName: textValue,
+    }));
+  }
+
+  if (questionKey === 'contact_person') {
+    setValues((current) => ({
+      ...current,
+      operatorName: textValue,
+    }));
+  }
+
+  if (questionKey === 'telephone') {
+    setValues((current) => ({
+      ...current,
+      contactNumber: textValue,
+    }));
+  }
+
+  if (questionKey === 'location') {
+    setValues((current) => ({
+      ...current,
+      district: textValue,
+      town: textValue,
+    }));
+  }
+
+  if (questionKey === 'inspection_date') {
+    setValues((current) => ({
+      ...current,
+      inspectionDate: textValue,
+    }));
+  }
+}
+
+//AGROCHEMICALS
+if (isAgrochemicalExisting) {
+  const textValue =
+    value === null || value === undefined
+      ? ''
+      : String(value);
+
+  if (questionKey === 'company_name') {
+    setValues((current) => ({
+      ...current,
+      siteName: textValue,
+      companyName: textValue,
+    }));
+  }
+
+  if (questionKey === 'contact_person') {
+    setValues((current) => ({
+      ...current,
+      operatorName: textValue,
+    }));
+  }
+
+  if (
+    questionKey === 'contact_number' ||
+    questionKey === 'telephone_fax'
+  ) {
+    setValues((current) => ({
+      ...current,
+      contactNumber: textValue,
+    }));
+  }
+
+  if (questionKey === 'district') {
+    setValues((current) => ({
+      ...current,
+      district: textValue,
+    }));
+  }
+
+  if (questionKey === 'town') {
+    setValues((current) => ({
+      ...current,
+      town: textValue,
+    }));
+  }
+
+  if (questionKey === 'inspection_date_time') {
+    setValues((current) => ({
+      ...current,
+      inspectionDate: textValue,
+    }));
+  }
+}
+
+}
+
+function updateComplianceAnswer(questionKey: string, value: string) {
+  setComplianceAnswers((current) => ({
+    ...current,
+    [questionKey]: value,
+  }));
+}
+
+function updateComplianceNote(questionKey: string, value: string) {
+  setComplianceNotes((current) => ({
+    ...current,
+    [questionKey]: value,
+  }));
+}
+
+async function addQuestionEvidence(
+  questionKey: string,
+  target: 'sector' | 'compliance'
+) {
+  try {
+    const permission =
+      await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+    if (!permission.granted) {
+      Alert.alert(
+        'Photo permission required',
+        'Please allow photo access to attach question evidence.'
+      );
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsMultipleSelection: false,
+      quality: 0.82,
+    });
+
+    if (result.canceled) {
+      return;
+    }
+
+    const asset = result.assets[0];
+    const evidence: InspectionPhoto = {
+      id: `${questionKey}-${Date.now()}`,
+      uri: asset.uri,
+      fileName: asset.fileName ?? `${questionKey}-${Date.now()}.jpg`,
+      mimeType: asset.mimeType ?? 'image/jpeg',
+    };
+
+    const setter =
+      target === 'sector'
+        ? setSectorQuestionEvidence
+        : setComplianceQuestionEvidence;
+
+    setter((current) => ({
+      ...current,
+      [questionKey]: [...(current[questionKey] || []), evidence],
+    }));
+  } catch (error) {
+    console.error('Question evidence selection error:', error);
+    Alert.alert(
+      'Could not attach evidence',
+      error instanceof Error ? error.message : 'An unexpected error occurred.'
+    );
+  }
+}
+
+function removeQuestionEvidence(
+  questionKey: string,
+  evidenceId: string,
+  target: 'sector' | 'compliance'
+) {
+  const setter =
+    target === 'sector'
+      ? setSectorQuestionEvidence
+      : setComplianceQuestionEvidence;
+
+  setter((current) => ({
+    ...current,
+    [questionKey]: (current[questionKey] || []).filter(
+      (item) => item.id !== evidenceId
+    ),
+  }));
+}
+
+async function queueQuestionEvidenceForSync({
+  userId,
+  inspectionId,
+  evidenceByQuestion,
+}: {
+  userId: string;
+  inspectionId: string;
+  evidenceByQuestion: Record<string, InspectionPhoto[]>;
+}) {
+  for (const [questionKey, evidenceItems] of Object.entries(evidenceByQuestion)) {
+    for (const evidence of evidenceItems) {
+      if (!evidence.uri) continue;
+      const extension = evidence.fileName.split('.').pop()?.toLowerCase() || 'jpg';
+      const path = getDeterministicQuestionEvidencePath({
+        inspectionId,
+        questionKey,
+        assetId: evidence.id,
+        extension,
+      });
+      await enqueueOfflineAction({
+        userId,
+        inspectionId,
+        action: 'UPLOAD_PHOTO',
+        payload: {
+          assetId: evidence.id,
+          localUri: evidence.uri,
+          mimeType: evidence.mimeType,
+          extension,
+          bucket: 'inspection_photos',
+          path,
+          questionKey,
+        },
+        idempotencyKey: `${inspectionId}:UPLOAD_QUESTION_EVIDENCE:${questionKey}:${evidence.id}`,
+      });
+    }
+  }
+}
+
+async function queueComplianceResponsesForSync({
+  userId,
+  inspectionId,
+  responses,
+}: {
+  userId: string;
+  inspectionId: string;
+  responses: MobileComplianceAnswerDraft[];
+}) {
+  if (responses.length === 0) return;
+  await persistMobileComplianceResponses({
+    userId,
+    inspectionId,
+    responses,
+  });
+}
+
  async function submitInspection() {
   if (isSubmitting) {
     return;
@@ -1780,12 +3241,23 @@ function validateNewUndertakingSubmission() {
   }
 
   if (
-    (workflowConfig.isNewScreening || workflowConfig.isExistingScreening) &&
+  isHealthcareExisting &&
+  !validateHealthcareExistingSubmission()
+) {
+  return;
+}
+
+  if (
+    (workflowConfig.isNewScreening ||
+      workflowConfig.isExistingScreening ||
+      workflowConfig.isCompliance) &&
     !selectedSector
   ) {
     Alert.alert(
       'Select sector',
-      'Choose the undertaking sector before submitting this screening.'
+      workflowConfig.isCompliance
+        ? 'Choose the compliance sector before completing this field inspection.'
+        : 'Choose the undertaking sector before completing this field inspection.'
     );
     return;
   }
@@ -1793,7 +3265,28 @@ function validateNewUndertakingSubmission() {
   if (!activeDraftId) {
     Alert.alert(
       'Save required',
-      'Please save the inspection as a draft before submitting.'
+      'Please save the inspection as a draft before completing the field inspection.'
+    );
+    return;
+  }
+
+  const missingSignatures =
+    getMissingRequiredSignatures();
+
+  if (missingSignatures.length > 0) {
+    Alert.alert(
+      'Waiting for required signature',
+      `The field inspection cannot be completed until all required officers sign.\n\nWaiting for: ${missingSignatures.join(
+        ', '
+      )}`
+    );
+    return;
+  }
+
+  if (!isLeadOfficer) {
+    Alert.alert(
+      'Lead officer required',
+      'Only the lead officer can complete the field inspection.'
     );
     return;
   }
@@ -1801,11 +3294,32 @@ function validateNewUndertakingSubmission() {
   try {
     setIsSubmitting(true);
 
-    const result = await submitInspectionForReview(activeDraftId);
+    // Save the latest field information and signatures first.
+    await saveDraft();
+
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      throw new Error('You must be signed in.');
+    }
+
+    const { error } = await supabase
+      .from('inspections')
+      .update({
+        status: 'field_complete',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('inspection_id', activeDraftId);
+
+    if (error) {
+      throw error;
+    }
 
     Alert.alert(
-      'Inspection submitted',
-      `The inspection has been submitted for supervisor review.\n\nInspection Code: ${result.inspection_code || 'Pending'}`,
+      'Field inspection complete',
+      'The field inspection has been completed and synced. Final review, photo evidence and submission to the supervisor will be done from the desktop portal.',
       [
         {
           text: 'OK',
@@ -1814,19 +3328,45 @@ function validateNewUndertakingSubmission() {
       ]
     );
   } catch (error) {
-    console.error('Submission error:', error);
+    console.error(
+      'Field inspection completion error:',
+      error
+    );
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (user && activeDraftId) {
+        await enqueueOfflineSubmissionIntent({
+          userId: user.id,
+          inspectionId: activeDraftId,
+        });
+
+        Alert.alert(
+          'Ready to submit when online',
+          'The completion request was saved on this device. It will be submitted once the offline queue syncs successfully.'
+        );
+        return;
+      }
+    } catch (offlineError) {
+      console.error(
+        'Offline submit intent queue failed:',
+        offlineError
+      );
+    }
 
     Alert.alert(
-      'Submission failed',
+      'Could not complete field inspection',
       error instanceof Error
         ? error.message
-        : 'Unable to submit inspection.'
+        : 'Unable to complete the field inspection.'
     );
   } finally {
     setIsSubmitting(false);
   }
 }
-
   return (
   <>
     <Stack.Screen options={{ headerShown: false }} />
@@ -1864,13 +3404,24 @@ function validateNewUndertakingSubmission() {
           the selected inspection workflow.
         </Text>
 
-{(workflowConfig.isNewScreening || workflowConfig.isExistingScreening) && (
-  <View style={styles.sectorSelectorCard}>
+{(workflowConfig.isNewScreening ||
+  workflowConfig.isExistingScreening ||
+  workflowConfig.isCompliance) && (
+  <View
+    style={[
+      styles.sectorSelectorCard,
+      isCustomExisting && {
+        borderColor: `${activeFormAccent}88`,
+      },
+    ]}
+  >
     <Text style={styles.sectorSelectorLabel}>
-      Undertaking sector
+      {workflowConfig.isCompliance ? 'Compliance sector / facility type' : 'Undertaking sector'}
     </Text>
     <Text style={styles.sectorSelectorHelp}>
-      This links the mobile screening to the exact desktop sector form and permit library.
+      {workflowConfig.isCompliance
+        ? 'This loads the active desktop compliance checklist template for the selected sector.'
+        : 'This links the mobile screening to the exact desktop sector form and permit library.'}
     </Text>
     <View style={styles.sectorChipGrid}>
       {SCREENING_SECTOR_OPTIONS.map((sector) => {
@@ -1878,42 +3429,1095 @@ function validateNewUndertakingSubmission() {
         return (
           <Pressable
             key={sector.value}
-            onPress={() => setSelectedSector(sector.value)}
+            onPress={() => {
+  setSelectedSector(sector.value);
+  setSelectedSubtype('');
+}}
+            style={[
+  styles.sectorChip,
+
+  isSelected && {
+    borderColor:
+      activeSectorTheme.highlight,
+
+    backgroundColor:
+      `${activeSectorTheme.accent}24`,
+  },
+]}
+          >
+
+       <Text
+  style={[
+    styles.sectorChipText,
+
+    isSelected && {
+      color:
+        activeSectorTheme.highlight,
+    },
+  ]}
+>
+  {sector.label}
+</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+    {!workflowConfig.isCompliance && selectedSector && screeningSubtypeOptions.length > 0 && (
+  <View style={{ marginTop: 16 }}>
+    <Text style={styles.sectorSelectorLabel}>
+  Type / Subtype of Undertaking
+</Text>
+
+    <View style={styles.sectorChipGrid}>
+      {screeningSubtypeOptions.map((subtype) => {
+        const isSelected =
+          selectedSubtype === subtype.value;
+
+        return (
+          <Pressable
+            key={subtype.value}
+           onPress={() => {
+  setSelectedSubtype(subtype.value);
+  updateField('undertakingType', subtype.label);
+}}
             style={[
               styles.sectorChip,
               isSelected && styles.sectorChipSelected,
+              isSelected &&
+                isCustomExisting && {
+                  borderColor: activeFormHighlight,
+                  backgroundColor: `${activeFormAccent}33`,
+                },
             ]}
           >
-            <Text
-              style={[
-                styles.sectorChipText,
-                isSelected && styles.sectorChipTextSelected,
-              ]}
-            >
-              {sector.label}
-            </Text>
+           <Text
+  style={[
+    styles.sectorChipText,
+
+    isSelected && {
+      color:
+        activeSectorTheme.highlight,
+    },
+  ]}
+>
+  {subtype.label}
+</Text>
           </Pressable>
         );
       })}
     </View>
   </View>
 )}
+ {!workflowConfig.isCompliance &&
+  activeSectorFormSchema &&
+  !isCustomExisting && (
+      <View style={{ marginTop: 18 }}>
+      <Text
+  style={{
+    color:
+      activeFormHighlight,
+    fontSize: 13,
+    fontWeight: '900',
+    letterSpacing: 1.4,
+    textTransform:
+      'uppercase',
+  }}
+>
+  {activeSectorTheme.label}{' '}
+  Site Verification
+</Text>
+        <Text style={styles.sectorSelectorHelp}>
+          {answeredSectorQuestionCount} of {activeSectorQuestions.length} answered. These answers use the same keys as the desktop official form.
+        </Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+          {sectorQuestionSections.map((section, sectionIndex) => {
+            const sectionAnswered = section.questions.filter((question) => {
+              const value = sectorFormAnswers[question.key];
+              return value !== null && value !== undefined && String(value).trim() !== '';
+            }).length;
+            const selected = activeSectorSectionIndex === sectionIndex;
+            return (
+              <Pressable
+                key={section.title}
+                onPress={() => setActiveSectorSectionIndex(sectionIndex)}
+                style={{
+                  borderRadius: 999,
+                  borderWidth: 1,
+                  borderColor: selected ? '#059669' : '#cbd5e1',
+                  backgroundColor: selected ? '#ecfdf5' : '#ffffff',
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  marginRight: 8,
+                }}
+              >
+                <Text style={{ color: selected ? '#047857' : '#334155', fontWeight: '800', fontSize: 12 }}>
+                  {section.title} · {sectionAnswered}/{section.questions.length}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
 
-{workflowConfig.isNewScreening && (
-  <View style={styles.progressCard}>
+        <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+          <Pressable
+            onPress={() => setActiveSectorSectionIndex((index) => Math.max(0, index - 1))}
+            disabled={activeSectorSectionIndex === 0}
+            style={{
+              flex: 1,
+              minHeight: 44,
+              borderRadius: 14,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: '#f1f5f9',
+              opacity: activeSectorSectionIndex === 0 ? 0.45 : 1,
+            }}
+          >
+            <Text style={{ color: '#334155', fontWeight: '800' }}>Previous</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              const incompleteIndex = sectorQuestionSections.findIndex((section) =>
+                section.questions.some((question) => {
+                  const value = sectorFormAnswers[question.key];
+                  return value === null || value === undefined || String(value).trim() === '';
+                })
+              );
+              if (incompleteIndex >= 0) setActiveSectorSectionIndex(incompleteIndex);
+            }}
+            style={{
+              flex: 1,
+              minHeight: 44,
+              borderRadius: 14,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: '#fffbeb',
+            }}
+          >
+            <Text style={{ color: '#92400e', fontWeight: '800' }}>Jump to incomplete</Text>
+          </Pressable>
+          <Pressable
+            onPress={() =>
+              setActiveSectorSectionIndex((index) =>
+                Math.min(sectorQuestionSections.length - 1, index + 1)
+              )
+            }
+            disabled={activeSectorSectionIndex >= sectorQuestionSections.length - 1}
+            style={{
+              flex: 1,
+              minHeight: 44,
+              borderRadius: 14,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: '#f1f5f9',
+              opacity: activeSectorSectionIndex >= sectorQuestionSections.length - 1 ? 0.45 : 1,
+            }}
+          >
+            <Text style={{ color: '#334155', fontWeight: '800' }}>Next</Text>
+          </Pressable>
+        </View>
+
+        <View
+  style={{
+    marginTop: 16,
+    backgroundColor: '#ffffff',
+    borderRadius: 24,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: '#bae6fd',
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
+  }}
+>
+        {(activeSectorQuestionSection?.questions || []).map((question) => {
+          const currentValue = sectorFormAnswers[question.key];
+          const isChoice = question.type === 'yes_no_na';
+          const isDateQuestion = question.type === 'date';
+          const evidenceItems = sectorQuestionEvidence[question.key] || [];
+
+          return (
+           <View
+  key={question.key}
+  style={{
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+  }}
+>
+              <Text style={{ color: '#0f172a', fontWeight: '700', marginBottom: 10 }}>
+                {question.shortLabel}
+              </Text>
+
+              {isChoice ? (
+                <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                  {['Yes', 'No', 'N/A'].map((option) => {
+                    const selected = currentValue === option;
+                    return (
+                      <Pressable
+                        key={option}
+                        onPress={() => updateSectorFormAnswer(question.key, option)}
+                        style={{
+                          minHeight: 44,
+                          minWidth: 78,
+                          borderRadius: 999,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          backgroundColor: selected ? '#059669' : '#f8fafc',
+                          borderWidth: 1,
+                          borderColor: selected ? '#059669' : '#cbd5e1',
+                        }}
+                      >
+                        <Text style={{ color: selected ? '#ffffff' : '#334155', fontWeight: '800' }}>
+                          {option}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : isDateQuestion ? (
+                <Pressable
+                  onPress={() => openSectorDatePicker(question.key)}
+                  style={({ pressed }) => ({
+                    minHeight: 50,
+                    borderWidth: 1,
+                    borderColor: '#cbd5e1',
+                    borderRadius: 14,
+                    paddingHorizontal: 14,
+                    backgroundColor: pressed ? '#f1f5f9' : '#f8fafc',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                  })}
+                >
+                  <Text
+                    style={{
+                      flex: 1,
+                      color: currentValue ? '#0f172a' : '#94a3b8',
+                      fontWeight: currentValue ? '700' : '600',
+                    }}
+                  >
+                    {currentValue
+                      ? String(currentValue)
+                      : 'Select date'}
+                  </Text>
+
+                  <Ionicons
+                    name="calendar-outline"
+                    size={21}
+                    color="#059669"
+                  />
+                </Pressable>
+              ) : (
+                <TextInput
+                  value={String(currentValue ?? '')}
+                  onChangeText={(text) => updateSectorFormAnswer(question.key, text)}
+                  placeholder="Officer observation"
+                  multiline={question.type === 'textarea'}
+                  keyboardType={question.type === 'number_text' ? 'numeric' : 'default'}
+                  style={{
+                    minHeight: question.type === 'textarea' ? 82 : 48,
+                    borderWidth: 1,
+                    borderColor: '#cbd5e1',
+                    borderRadius: 14,
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    color: '#0f172a',
+                    backgroundColor: '#f8fafc',
+                  }}
+                />
+              )}
+
+            </View>
+          );
+        })}
+      </View>
+    </View>
+    )}
+
+    {workflowConfig.isCompliance && (
+      <View style={{ marginTop: 18 }}>
+        <Text style={styles.sectorSelectorLabel}>Compliance checklist</Text>
+        <Text style={styles.sectorSelectorHelp}>
+          {complianceTemplateLoading
+            ? 'Loading the active checklist template...'
+            : complianceTemplate
+              ? `${answeredComplianceQuestionCount} of ${complianceQuestions.length} checklist items answered. Template ${complianceTemplate.templateId} v${complianceTemplate.templateVersion} (${complianceTemplate.source}).`
+              : selectedSector
+                ? 'No cached compliance template found yet for this sector. Connect once to load the active desktop checklist.'
+                : 'Select a sector to load the matching active compliance checklist.'}
+        </Text>
+
+        {complianceTemplate && (
+          <>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+              {complianceSections.map((section, sectionIndex) => {
+                const sectionQuestions = complianceQuestions.filter(
+                  (question) => String(question.section_id) === String(section.id)
+                );
+                const sectionAnswered = sectionQuestions.filter((question) => {
+                  const key = String(question.question_key || question.id);
+                  return Boolean(complianceAnswers[key] || complianceNotes[key] || complianceQuestionEvidence[key]?.length);
+                }).length;
+                const selected = activeComplianceSectionIndex === sectionIndex;
+                return (
+                  <Pressable
+                    key={String(section.id)}
+                    onPress={() => setActiveComplianceSectionIndex(sectionIndex)}
+                    style={{
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: selected ? '#0891b2' : '#cbd5e1',
+                      backgroundColor: selected ? '#ecfeff' : '#ffffff',
+                      paddingHorizontal: 12,
+                      paddingVertical: 9,
+                      marginRight: 8,
+                    }}
+                  >
+                    <Text style={{ color: selected ? '#0e7490' : '#334155', fontWeight: '800', fontSize: 12 }}>
+                      {String(section.section_name || section.title || `Section ${sectionIndex + 1}`)} · {sectionAnswered}/{sectionQuestions.length}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+              <Pressable
+                onPress={() => setActiveComplianceSectionIndex((index) => Math.max(0, index - 1))}
+                disabled={activeComplianceSectionIndex === 0}
+                style={{
+                  flex: 1,
+                  minHeight: 44,
+                  borderRadius: 14,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: '#f1f5f9',
+                  opacity: activeComplianceSectionIndex === 0 ? 0.45 : 1,
+                }}
+              >
+                <Text style={{ color: '#334155', fontWeight: '800' }}>Previous</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  const incompleteIndex = complianceSections.findIndex((section) =>
+                    complianceQuestions
+                      .filter((question) => String(question.section_id) === String(section.id))
+                      .some((question) => {
+                        const key = String(question.question_key || question.id);
+                        return !complianceAnswers[key] && !complianceNotes[key] && !complianceQuestionEvidence[key]?.length;
+                      })
+                  );
+                  if (incompleteIndex >= 0) setActiveComplianceSectionIndex(incompleteIndex);
+                }}
+                style={{
+                  flex: 1,
+                  minHeight: 44,
+                  borderRadius: 14,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: '#fffbeb',
+                }}
+              >
+                <Text style={{ color: '#92400e', fontWeight: '800' }}>Jump to incomplete</Text>
+              </Pressable>
+              <Pressable
+                onPress={() =>
+                  setActiveComplianceSectionIndex((index) =>
+                    Math.min(complianceSections.length - 1, index + 1)
+                  )
+                }
+                disabled={activeComplianceSectionIndex >= complianceSections.length - 1}
+                style={{
+                  flex: 1,
+                  minHeight: 44,
+                  borderRadius: 14,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: '#f1f5f9',
+                  opacity: activeComplianceSectionIndex >= complianceSections.length - 1 ? 0.45 : 1,
+                }}
+              >
+                <Text style={{ color: '#334155', fontWeight: '800' }}>Next</Text>
+              </Pressable>
+            </View>
+
+            {activeComplianceQuestions.map((question) => {
+              const questionKey = String(question.question_key || question.id);
+              const currentValue = complianceAnswers[questionKey] || '';
+              const evidenceItems = complianceQuestionEvidence[questionKey] || [];
+              return (
+                <View
+                  key={String(question.id)}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#dbe4ef',
+                    borderRadius: 16,
+                    padding: 14,
+                    marginTop: 12,
+                    backgroundColor: '#ffffff',
+                  }}
+                >
+                  <Text style={{ color: '#0f172a', fontWeight: '700', marginBottom: 10 }}>
+                    {String(question.question_text || questionKey)}
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                    {['Yes', 'No', 'N/A'].map((option) => {
+                      const selected = currentValue === option;
+                      return (
+                        <Pressable
+                          key={option}
+                          onPress={() => updateComplianceAnswer(questionKey, option)}
+                          style={{
+                            minHeight: 44,
+                            minWidth: 78,
+                            borderRadius: 999,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            backgroundColor: selected ? '#0891b2' : '#f8fafc',
+                            borderWidth: 1,
+                            borderColor: selected ? '#0891b2' : '#cbd5e1',
+                          }}
+                        >
+                          <Text style={{ color: selected ? '#ffffff' : '#334155', fontWeight: '800' }}>
+                            {option}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  <TextInput
+                    value={complianceNotes[questionKey] || ''}
+                    onChangeText={(text) => updateComplianceNote(questionKey, text)}
+                    placeholder="Observation / corrective note"
+                    multiline
+                    style={{
+                      minHeight: 78,
+                      borderWidth: 1,
+                      borderColor: '#cbd5e1',
+                      borderRadius: 14,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      color: '#0f172a',
+                      backgroundColor: '#f8fafc',
+                      marginTop: 12,
+                    }}
+                  />
+                  <Pressable
+                    onPress={() => addQuestionEvidence(questionKey, 'compliance')}
+                    style={{
+                      minHeight: 42,
+                      borderRadius: 12,
+                      borderWidth: 1,
+                      borderColor: '#0891b2',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexDirection: 'row',
+                      gap: 8,
+                      marginTop: 10,
+                    }}
+                  >
+                    <Ionicons name="camera-outline" size={17} color="#0e7490" />
+                    <Text style={{ color: '#0e7490', fontWeight: '900' }}>
+                      Add Photo {evidenceItems.length ? `(${evidenceItems.length})` : ''}
+                    </Text>
+                  </Pressable>
+                  {evidenceItems.map((item) => (
+                    <View key={item.id} style={{ marginTop: 8, flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                      <Text style={{ color: '#475569', fontSize: 11, flex: 1 }} numberOfLines={1}>
+                        {item.fileName}
+                      </Text>
+                      <Pressable onPress={() => removeQuestionEvidence(questionKey, item.id, 'compliance')}>
+                        <Text style={{ color: '#b91c1c', fontWeight: '800', fontSize: 11 }}>Remove</Text>
+                      </Pressable>
+                    </View>
+                  ))}
+                  <Text style={{ color: '#64748b', fontSize: 11, marginTop: 8 }}>
+                    Question ID: {String(question.id)}
+                  </Text>
+                </View>
+              );
+            })}
+          </>
+        )}
+      </View>
+    )}
+  </View>
+)}
+
+{isHealthcareExisting && (
+  <HealthcareExistingForm
+    answers={sectorFormAnswers}
+    onChange={updateSectorFormAnswer}
+    latitude={latitude}
+    longitude={longitude}
+    capturingLocation={capturingLocation}
+    onCaptureLocation={captureLocation}
+    currentStep={currentStep}
+  />
+)}
+
+{isHospitalityExisting && (
+  <HospitalityExistingForm
+    answers={sectorFormAnswers}
+    onChange={updateSectorFormAnswer}
+    latitude={latitude}
+    longitude={longitude}
+    capturingLocation={capturingLocation}
+    onCaptureLocation={captureLocation}
+    currentStep={currentStep}
+  />
+)}
+
+{isFuelStationExisting && (
+  <FuelStationExistingForm
+    answers={sectorFormAnswers}
+    onChange={updateSectorFormAnswer}
+    latitude={latitude}
+    longitude={longitude}
+    capturingLocation={capturingLocation}
+    onCaptureLocation={captureLocation}
+    currentStep={currentStep}
+  />
+)}
+
+{isLpgExisting && (
+  <LPGExistingForm
+    answers={sectorFormAnswers}
+    onChange={updateSectorFormAnswer}
+    latitude={latitude}
+    longitude={longitude}
+    capturingLocation={capturingLocation}
+    onCaptureLocation={captureLocation}
+    currentStep={currentStep}
+  />
+)}
+
+{isAgrochemicalExisting && (
+  <AgrochemicalExistingForm
+    answers={sectorFormAnswers}
+    onChange={updateSectorFormAnswer}
+    latitude={latitude}
+    longitude={longitude}
+    capturingLocation={capturingLocation}
+    onCaptureLocation={captureLocation}
+    currentStep={currentStep}
+  />
+)}
+
+{(
+  isInfrastructureExisting ||
+  isMiningSupportExisting
+) && (
+  <InfrastructureExistingForm
+    answers={sectorFormAnswers}
+    onChange={updateSectorFormAnswer}
+    latitude={latitude}
+    longitude={longitude}
+    capturingLocation={
+      capturingLocation
+    }
+    onCaptureLocation={
+      captureLocation
+    }
+    currentStep={currentStep}
+
+    theme={activeSectorTheme}
+
+    verificationLabel={
+      isMiningSupportExisting
+        ? 'MINE SUPPORT SERVICES SITE VERIFICATION'
+        : 'INFRASTRUCTURE SITE VERIFICATION'
+    }
+
+    heroSubtitle={
+      'Official Existing Undertaking Screening'
+    }
+
+    iconName={
+      isMiningSupportExisting
+        ? 'construct-outline'
+        : 'business-outline'
+    }
+
+    finalTitle={
+      'Field form completed'
+    }
+  />
+)}
+
+{isCarWashExisting && (
+  <CarWashExistingForm
+    answers={sectorFormAnswers}
+    onChange={updateSectorFormAnswer}
+    latitude={latitude}
+    longitude={longitude}
+    capturingLocation={capturingLocation}
+    onCaptureLocation={captureLocation}
+    currentStep={currentStep}
+  />
+)}
+
+{isMastExisting && (
+  <MastExistingForm
+    answers={sectorFormAnswers}
+    onChange={updateSectorFormAnswer}
+    latitude={latitude}
+    longitude={longitude}
+    capturingLocation={capturingLocation}
+    onCaptureLocation={captureLocation}
+    currentStep={currentStep}
+  />
+)}
+
+{isCustomExisting && currentStep === totalSteps && (
+  <>
+    <View
+  style={[
+    styles.healthcareTeamSection,
+    {
+      borderColor: activeFormHighlight,
+    },
+  ]}
+>
+      <View style={styles.collaboratorHeader}>
+        <View style={{ flex: 1 }}>
+          <Text
+  style={[
+    styles.healthcareSectionKicker,
+    { color: activeFormHighlight },
+  ]}
+>
+            INSPECTION TEAM
+          </Text>
+
+          <Text style={styles.healthcareSectionTitle}>
+            Officers on this inspection
+          </Text>
+
+      <Text style={styles.collaboratorSubtitle}>
+  Add supporting officers who participated in the{' '}
+  {isFuelStationExisting
+    ? 'fuel service / filling station'
+    : isLpgExisting
+      ? 'LPG'
+      : isAgrochemicalExisting
+        ? 'agrochemical'
+        : isMiningSupportExisting
+  ? 'mine support services'
+  : isInfrastructureExisting
+    ? 'infrastructure / general construction'
+          : isCarWashExisting
+            ? 'car washing bay'
+            : isMastExisting
+              ? 'telecommunications / mast'
+              : isHospitalityExisting
+                ? 'hospitality'
+                : 'healthcare'}{' '}
+  site verification.
+</Text>
+        </View>
+
+        {isLeadOfficer && activeDraftId && (
+          <Pressable
+  style={[
+    styles.healthcareAddOfficerButton,
+    {
+      borderColor: activeFormHighlight,
+      backgroundColor: `${activeFormHighlight}14`,
+    },
+  ]}
+            onPress={() => {
+              setShowCollaboratorModal(true);
+              searchOfficers();
+            }}
+          >
+            <Ionicons
+              name="person-add-outline"
+              size={18}
+              color={activeFormHighlight}
+            />
+
+            <Text
+  style={[
+    styles.healthcareAddOfficerText,
+    { color: activeFormHighlight },
+  ]}
+>
+  ADD
+</Text>
+          </Pressable>
+        )}
+      </View>
+
+      {!activeDraftId && (
+        <View
+  style={[
+    styles.healthcareNotice,
+    {
+      borderColor: `${activeFormHighlight}38`,
+      backgroundColor: `${activeFormHighlight}0F`,
+    },
+  ]}
+>
+          <Ionicons
+            name="save-outline"
+            size={19}
+            color={activeFormHighlight}
+          />
+
+          <Text style={styles.healthcareNoticeText}>
+            Save this inspection as a draft first to add collaborating officers and signatures.
+          </Text>
+        </View>
+      )}
+
+      {activeDraftId && (
+        <>
+          <View style={styles.healthcareOfficerCard}>
+           <View
+  style={[
+    styles.healthcareOfficerIcon,
+    {
+      backgroundColor: `${activeFormHighlight}1A`,
+    },
+  ]}
+>
+              <Ionicons
+                name="shield-checkmark-outline"
+                size={21}
+               color={activeFormHighlight}
+              />
+            </View>
+
+            <View style={{ flex: 1 }}>
+              <Text
+  style={[
+    styles.healthcareOfficerRole,
+    { color: activeFormHighlight },
+  ]}
+>
+                LEAD OFFICER
+              </Text>
+
+              <Text style={styles.healthcareOfficerName}>
+                {values.officer1Name ||
+                  (isLeadOfficer ? 'You' : 'EPA Lead Officer')}
+              </Text>
+            </View>
+
+          <Text
+  style={[
+    styles.healthcareLeadBadge,
+    {
+      backgroundColor: activeFormHighlight,
+    },
+  ]}
+>
+  LEAD
+</Text>
+          </View>
+
+          {collaborators.length === 0 ? (
+            <View style={styles.noCollaboratorsCard}>
+              <Text style={styles.noCollaboratorsText}>
+                No supporting officers added.
+              </Text>
+            </View>
+          ) : (
+            collaborators.map((collaborator) => (
+              <View
+                key={collaborator.id}
+                style={styles.healthcareOfficerCard}
+              >
+                <View style={styles.healthcareOfficerIcon}>
+                  <Ionicons
+                    name="person-outline"
+                    size={20}
+                    color={activeFormHighlight}
+                  />
+                </View>
+
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.healthcareOfficerRole}>
+                    SUPPORTING OFFICER
+                  </Text>
+
+                  <Text style={styles.healthcareOfficerName}>
+                    {collaborator.officer_profiles?.full_name ??
+                      'EPA Officer'}
+                  </Text>
+
+                  <Text style={styles.collaboratorMeta}>
+                    {[
+                      collaborator.officer_profiles?.staff_id,
+                      collaborator.officer_profiles?.office,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </Text>
+
+                  <Text
+  style={[
+    styles.collaboratorStatus,
+    { color: activeFormHighlight },
+  ]}
+>
+                    {collaborator.signed_at
+                      ? 'SIGNED'
+                      : collaborator.participation_status
+                          .replace('_', ' ')
+                          .toUpperCase()}
+                  </Text>
+                </View>
+
+                {isLeadOfficer && (
+                  <Pressable
+                    style={styles.removeCollaboratorButton}
+                    onPress={() =>
+                      removeCollaborator(collaborator)
+                    }
+                  >
+                    <Ionicons
+                      name="close"
+                      size={18}
+                      color="#f87171"
+                    />
+                  </Pressable>
+                )}
+              </View>
+            ))
+          )}
+        </>
+      )}
+    </View>
+
+    {activeDraftId && (
+      <View
+  style={[
+    styles.healthcareSignatureSection,
+    {
+      borderColor: activeFormHighlight,
+    },
+  ]}
+>
+        <Text
+  style={[
+    styles.healthcareSectionKicker,
+    { color: activeFormHighlight },
+  ]}
+>
+          OFFICER DECLARATION
+        </Text>
+
+        <Text style={styles.healthcareSectionTitle}>
+          Signatures
+        </Text>
+
+        <Text style={styles.collaboratorSubtitle}>
+          Required officers must sign before the field inspection can be completed.
+        </Text>
+
+        {isLeadOfficer ? (
+          <SignatureField
+            label="Lead officer signature"
+            signature={officer1Signature}
+            onSelect={() => selectSignature('officer1')}
+            onDraw={() => openSignaturePad('officer1')}
+            onRemove={() => removeSignature('officer1')}
+            accentColor={activeFormHighlight}
+          />
+        ) : (
+          <View style={styles.declarationCard}>
+            <Text
+  style={[
+    styles.declarationRole,
+    { color: activeFormHighlight },
+  ]}
+>
+              LEAD OFFICER
+            </Text>
+
+            <Text
+  style={[
+    styles.declarationStatus,
+    { color: activeFormHighlight },
+  ]}
+>
+              {officer1Signature
+                ? '✓ SIGNED'
+                : 'SIGNATURE PENDING'}
+            </Text>
+
+            <Text style={styles.declarationMeta}>
+              Lead officer signature is read-only.
+            </Text>
+          </View>
+        )}
+
+        {collaborators
+          .filter(
+            (collaborator) =>
+              collaborator.participation_status !== 'declined' &&
+              collaborator.participation_status !== 'removed'
+          )
+          .map((collaborator) => {
+            const isThisOfficer =
+              collaborator.officer_id === currentUserId;
+
+            const maySign =
+              isThisOfficer &&
+              collaborator.can_sign === true &&
+              collaborator.participation_status === 'accepted';
+
+            return (
+              <View
+                key={`healthcare-signer-${collaborator.id}`}
+                style={styles.declarationCard}
+              >
+                <Text
+  style={[
+    styles.declarationRole,
+    { color: activeFormHighlight },
+  ]}
+>
+                  SUPPORTING OFFICER
+                </Text>
+
+                <Text style={styles.declarationName}>
+                  {collaborator.officer_profiles?.full_name ??
+                    'EPA Officer'}
+                </Text>
+
+                <Text
+  style={[
+    styles.declarationStatus,
+    { color: activeFormHighlight },
+  ]}
+>
+                  {collaborator.signed_at
+                    ? '✓ SIGNED'
+                    : collaborator.participation_status === 'invited'
+                      ? 'INVITATION PENDING'
+                      : collaborator.participation_status === 'accepted'
+                        ? 'SIGNATURE PENDING'
+                        : collaborator.participation_status.toUpperCase()}
+                </Text>
+
+                {maySign && !collaborator.signed_at && (
+                  <SignatureField
+                    label="Your signature"
+                    signature={officer2Signature}
+                    onSelect={() =>
+                      selectSignature('officer2')
+                    }
+                    onDraw={() =>
+                      openSignaturePad('officer2')
+                    }
+                    onRemove={() =>
+                      removeSignature('officer2')
+                    }
+                    accentColor={activeFormHighlight}
+                  />
+                )}
+
+                {!isThisOfficer &&
+                  collaborator.participation_status === 'accepted' &&
+                  !collaborator.signed_at && (
+                    <Text style={styles.declarationMeta}>
+                      Waiting for this officer to sign.
+                    </Text>
+                  )}
+
+                {collaborator.signed_at && (
+                  <Text style={styles.declarationMeta}>
+                    Signature completed by this officer.
+                  </Text>
+                )}
+              </View>
+            );
+          })}
+      </View>
+    )}
+  </>
+)}
+
+
+{usesStandardScreeningTemplate && (
+  <View
+    style={[
+      styles.progressCard,
+      {
+        borderColor:
+          activeSectorTheme.accentBorder,
+      },
+    ]}
+  >
     <View style={styles.progressTopRow}>
-      <View>
-        <Text style={styles.progressLabel}>
-          STEP {currentStep} OF {totalSteps}
-        </Text>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 12,
+          flex: 1,
+        }}
+      >
+        <View
+          style={{
+            width: 48,
+            height: 48,
+            borderRadius: 15,
+            alignItems: 'center',
+            justifyContent: 'center',
 
-        <Text style={styles.progressTitle}>
-          {currentStepTitle}
-        </Text>
+            backgroundColor:
+              `${activeSectorTheme.accent}28`,
+
+            borderWidth: 1,
+
+            borderColor:
+              activeSectorTheme.highlight,
+          }}
+        >
+          <Ionicons
+            name={
+              (activeSectorTheme.icon ||
+                'document-text-outline') as any
+            }
+            size={25}
+            color={
+              activeSectorTheme.highlight
+            }
+          />
+        </View>
+
+        <View style={{ flex: 1 }}>
+          <Text
+            style={[
+              styles.progressLabel,
+              {
+                color:
+                  activeSectorTheme.highlight,
+              },
+            ]}
+          >
+            STEP {currentStep} OF {totalSteps}
+          </Text>
+
+          <Text style={styles.progressTitle}>
+            {currentStepTitle}
+          </Text>
+        </View>
       </View>
 
       <Text style={styles.progressPercent}>
-        {Math.round((currentStep / totalSteps) * 100)}%
+        {Math.round(
+          (currentStep / totalSteps) * 100
+        )}
+        %
       </Text>
     </View>
 
@@ -1922,7 +4526,11 @@ function validateNewUndertakingSubmission() {
         style={[
           styles.progressFill,
           {
-            width: `${(currentStep / totalSteps) * 100}%`,
+            width:
+              `${(currentStep / totalSteps) * 100}%`,
+
+            backgroundColor:
+              activeSectorTheme.highlight,
           },
         ]}
       />
@@ -1930,11 +4538,17 @@ function validateNewUndertakingSubmission() {
   </View>
 )}
 
-       {workflowConfig.isNewScreening ? (
+       {usesStandardScreeningTemplate ? (
   <>
     {currentStep === 1 && (
       <>
-        <SectionTitle number="01" title="Basic inspection details" />
+        <SectionTitle
+  number="01"
+  title="Basic inspection details"
+  accentColor={
+    activeSectorTheme.highlight
+  }
+/>
 
         <Field
           label="Registration or file number"
@@ -1947,18 +4561,30 @@ function validateNewUndertakingSubmission() {
 
         <View style={styles.row}>
           <View style={styles.halfField}>
-           <CalendarField
+    <CalendarField
   label="EA1 receipt date"
   value={values.receiptDate}
-  onPress={() => openDatePicker('receiptDate')}
+  onPress={() =>
+    openDatePicker('receiptDate')
+  }
+  accentColor={
+    activeSectorTheme.highlight
+  }
 />
           </View>
 
           <View style={styles.halfField}>
-           <CalendarField
+       <CalendarField
   label="Inspection date"
   value={values.inspectionDate}
-  onPress={() => openDatePicker('inspectionDate')}
+  onPress={() =>
+    openDatePicker(
+      'inspectionDate'
+    )
+  }
+  accentColor={
+    activeSectorTheme.highlight
+  }
 />
           </View>
         </View>
@@ -2004,7 +4630,17 @@ function validateNewUndertakingSubmission() {
 
     {currentStep === 2 && (
       <>
-        <SectionTitle number="02" title="Proposed undertaking" />
+        <SectionTitle
+  number="02"
+  title={
+    workflowConfig.isExistingScreening
+      ? 'Existing undertaking'
+      : 'Proposed undertaking'
+  }
+  accentColor={
+    activeSectorTheme.highlight
+  }
+/>
 
         <Field
           label="Type of undertaking"
@@ -2123,7 +4759,13 @@ function validateNewUndertakingSubmission() {
 
     {currentStep === 3 && (
       <>
-        <SectionTitle number="03" title="Site information" />
+        <SectionTitle
+  number="03"
+  title="Site information"
+  accentColor={
+    activeSectorTheme.highlight
+  }
+/>
 
         <View style={styles.row}>
           <View style={styles.halfField}>
@@ -2248,14 +4890,34 @@ function validateNewUndertakingSubmission() {
           placeholder="Describe existing infrastructure on the site"
           multiline
         />
+<View
+  style={[
+    styles.locationCard,
+    {
+      borderColor:
+        activeSectorTheme.accentBorder,
 
- <View style={styles.locationCard}>
-  <View style={styles.locationIcon}>
+      backgroundColor:
+        `${activeSectorTheme.accentDark}55`,
+    },
+  ]}
+>
+  <View
+  style={[
+    styles.locationIcon,
+    {
+      backgroundColor:
+        `${activeSectorTheme.accent}28`,
+    },
+  ]}
+>
     <Ionicons
-      name="location-outline"
-      size={24}
-      color="#34d399"
-    />
+  name="location-outline"
+  size={24}
+  color={
+    activeSectorTheme.highlight
+  }
+/>
   </View>
 
   <View style={styles.locationTextContainer}>
@@ -2268,92 +4930,36 @@ function validateNewUndertakingSubmission() {
     </Text>
   </View>
 
-  <Pressable
-    style={[
-      styles.captureButton,
-      capturingLocation && { opacity: 0.6 },
-    ]}
+ <Pressable
+  style={[
+    styles.captureButton,
+
+    {
+      backgroundColor:
+        `${activeSectorTheme.accent}28`,
+    },
+
+    capturingLocation && {
+      opacity: 0.6,
+    },
+  ]}
+
     onPress={captureLocation}
     disabled={capturingLocation}
   >
-    <Text style={styles.captureText}>
+    <Text
+  style={[
+    styles.captureText,
+    {
+      color:
+        activeSectorTheme.highlight,
+    },
+  ]}
+>
       {capturingLocation ? 'CAPTURING...' : 'CAPTURE'}
     </Text>
   </Pressable>
 </View>
-
-<View style={styles.photoSection}>
-  <View style={styles.photoHeader}>
-    <View>
-      <Text style={styles.photoTitle}>
-        Photo evidence
-      </Text>
-
-      <Text style={styles.photoSubtitle}>
-        {inspectionPhotos.length} photo
-        {inspectionPhotos.length === 1 ? '' : 's'} added
-      </Text>
-    </View>
-
-    <Ionicons
-      name="images-outline"
-      size={24}
-      color="#22d3ee"
-    />
-  </View>
-
-  <View style={styles.photoActions}>
-    <Pressable
-      style={styles.photoActionButton}
-      onPress={chooseInspectionPhotos}
-    >
-      <Ionicons
-        name="images-outline"
-        size={19}
-        color="#22d3ee"
-      />
-
-      <Text style={styles.photoActionText}>
-        SELECT FROM GALLERY
-      </Text>
-    </Pressable>
-  </View>
-
-  {inspectionPhotos.length > 0 && (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.photoList}
-    >
-      {inspectionPhotos.map((photo) => (
-        <View
-          key={photo.id}
-          style={styles.photoPreviewContainer}
-        >
-          <Image
-            source={{ uri: photo.uri }}
-            style={styles.photoPreview}
-          />
-
-          <Pressable
-            style={styles.removePhotoButton}
-            onPress={() =>
-              removeInspectionPhoto(photo.id)
-            }
-          >
-            <Ionicons
-              name="close"
-              size={16}
-              color="#ffffff"
-            />
-          </Pressable>
-        </View>
-      ))}
-    </ScrollView>
-  )}
-</View>
-
-
 
         <Field
           label="Comments on site suitability"
@@ -2369,7 +4975,13 @@ function validateNewUndertakingSubmission() {
 
     {currentStep === 4 && (
       <>
-        <SectionTitle number="04" title="Environmental impacts" />
+        <SectionTitle
+  number="04"
+  title="Environmental impacts"
+  accentColor={
+    activeSectorTheme.highlight
+  }
+/>
 
         <Field
           label="Construction phase impacts"
@@ -2415,31 +5027,52 @@ function validateNewUndertakingSubmission() {
 
     {currentStep === 5 && (
       <>
-        <SectionTitle number="05" title="Consultations" />
+        <SectionTitle
+  number="05"
+  title="Consultations"
+  accentColor={
+    activeSectorTheme.highlight
+  }
+/>
 
         <ConsultationFields
           number={1}
           values={values}
           updateField={updateField}
+          accentColor={
+  activeSectorTheme.highlight
+}
         />
 
         <ConsultationFields
           number={2}
           values={values}
           updateField={updateField}
+          accentColor={
+  activeSectorTheme.highlight
+}
         />
 
         <ConsultationFields
           number={3}
           values={values}
           updateField={updateField}
+          accentColor={
+  activeSectorTheme.highlight
+}
         />
       </>
     )}
 
     {currentStep === 6 && (
       <>
-        <SectionTitle number="06" title="Findings and recommendation" />
+       <SectionTitle
+  number="06"
+  title="Findings and recommendation"
+  accentColor={
+    activeSectorTheme.highlight
+  }
+/>
 
         <Field
           label="Observations"
@@ -2531,9 +5164,26 @@ function validateNewUndertakingSubmission() {
 
     {currentStep === 7 && (
       <>
-        <SectionTitle number="07" title="Review and declaration" />
+        <SectionTitle
+  number="07"
+  title="Review and declaration"
+  accentColor={
+    activeSectorTheme.highlight
+  }
+/>
 
-        <View style={styles.reviewCard}>
+       <View
+  style={[
+    styles.reviewCard,
+    {
+      borderColor:
+        activeSectorTheme.accentBorder,
+
+      backgroundColor:
+        `${activeSectorTheme.accentDark}55`,
+    },
+  ]}
+>
   <Text style={styles.reviewLabel}>FACILITY</Text>
   <Text style={styles.reviewValue}>
     {values.siteName || 'Not entered'}
@@ -2549,6 +5199,15 @@ function validateNewUndertakingSubmission() {
     {values.undertakingType || 'Not entered'}
   </Text>
 
+  <Text style={styles.reviewLabel}>SUBTYPE</Text>
+<Text style={styles.reviewValue}>
+  {
+    screeningSubtypeOptions.find(
+      (item) => item.value === selectedSubtype
+    )?.label || 'Not selected'
+  }
+</Text>
+
   <Text style={styles.reviewLabel}>LOCATION</Text>
   <Text style={styles.reviewValue}>
     {[values.town, values.district, values.region]
@@ -2562,7 +5221,19 @@ function validateNewUndertakingSubmission() {
   </Text>
 </View>
 
-<View style={styles.collaboratorSection}>
+{isLeadOfficer && (
+<View
+  style={[
+    styles.collaboratorSection,
+    {
+      borderColor:
+        activeSectorTheme.accentBorder,
+
+      backgroundColor:
+        `${activeSectorTheme.accentDark}55`,
+    },
+  ]}
+>
   <View style={styles.collaboratorHeader}>
     <View>
       <Text style={styles.collaboratorTitle}>
@@ -2574,20 +5245,40 @@ function validateNewUndertakingSubmission() {
       </Text>
     </View>
 
-    <Pressable
-      style={styles.addOfficerButton}
-      onPress={() => {
-        setShowCollaboratorModal(true);
-        searchOfficers();
-      }}
-    >
+
+  <Pressable
+    style={[
+  styles.addOfficerButton,
+  {
+    borderColor:
+      `${activeSectorTheme.highlight}66`,
+
+    backgroundColor:
+      `${activeSectorTheme.accent}20`,
+  },
+]}
+    onPress={() => {
+      setShowCollaboratorModal(true);
+      searchOfficers();
+    }}
+  >
       <Ionicons
         name="person-add-outline"
         size={18}
-        color="#34d399"
+        color={
+  activeSectorTheme.highlight
+}
       />
 
-      <Text style={styles.addOfficerText}>
+      <Text
+  style={[
+    styles.addOfficerText,
+    {
+      color:
+        activeSectorTheme.highlight,
+    },
+  ]}
+>
         ADD
       </Text>
     </Pressable>
@@ -2605,13 +5296,22 @@ function validateNewUndertakingSubmission() {
         key={collaborator.id}
         style={styles.collaboratorCard}
       >
-        <View style={styles.collaboratorAvatar}>
+        <View
+  style={[
+    styles.collaboratorAvatar,
+    {
+      backgroundColor:
+        `${activeSectorTheme.accent}28`,
+    },
+  ]}
+>
           <Ionicons
             name="person-outline"
             size={20}
-            color="#22d3ee"
+            color={activeFormHighlight}
           />
         </View>
+
 
         <View style={styles.collaboratorInfo}>
           <Text style={styles.collaboratorName}>
@@ -2629,13 +5329,21 @@ function validateNewUndertakingSubmission() {
               .join(' • ')}
           </Text>
 
-          <Text style={styles.collaboratorStatus}>
-            {collaborator.participation_status
-              .replace('_', ' ')
-              .toUpperCase()}
-          </Text>
+          <Text
+  style={[
+    styles.collaboratorStatus,
+    {
+      color:
+        activeSectorTheme.highlight,
+    },
+  ]}
+>
+  {collaborator.participation_status
+    .replace('_', ' ')
+    .toUpperCase()}
+</Text>
         </View>
-
+{isLeadOfficer && (
         <Pressable
           style={styles.removeCollaboratorButton}
           onPress={() =>
@@ -2648,62 +5356,136 @@ function validateNewUndertakingSubmission() {
             color="#f87171"
           />
         </Pressable>
+)}
       </View>
     ))
   )}
 </View>
-
-       <Field
-  label="Officer 1 name"
-  value={values.officer1Name}
-  onChangeText={(text) =>
-    updateField('officer1Name', text)
-  }
-  placeholder="Enter first officer name"
-/>
-
-<CalendarField
-  label="Officer 1 date"
-  value={values.officer1Date}
-  onPress={() => openDatePicker('officer1Date')}
-/>
-
-<SignatureField
-  label="Officer 1 signature"
-  signature={officer1Signature}
-  onSelect={() => selectSignature('officer1')}
-  onDraw={() => openSignaturePad('officer1')}
-  onRemove={() => removeSignature('officer1')}
-/>
-
-<Field
-  label="Officer 2 name"
-  value={values.officer2Name}
-  onChangeText={(text) =>
-    updateField('officer2Name', text)
-  }
-  placeholder="Enter second officer name"
-/>
-
-<CalendarField
-  label="Officer 2 date"
-  value={values.officer2Date}
-  onPress={() => openDatePicker('officer2Date')}
-/>
+)}
 
 
-<SignatureField
-  label="Officer 2 signature"
-  signature={officer2Signature}
-  onSelect={() => selectSignature('officer2')}
-  onDraw={() => openSignaturePad('officer2')}
-  onRemove={() => removeSignature('officer2')}
-/>
+{/* Lead officer declaration */}
 
+{isLeadOfficer ? (
+  <SignatureField
+    label="Your signature"
+    signature={officer1Signature}
+    onSelect={() => selectSignature('officer1')}
+    onDraw={() => openSignaturePad('officer1')}
+    onRemove={() => removeSignature('officer1')}
+    accentColor={
+  activeSectorTheme.highlight
+}
+  />
+) : (
+  <View>
+    <Text
+  style={[
+    styles.declarationStatus,
+    { color: activeFormHighlight },
+  ]}
+>
+      {officer1Signature ? '✓ SIGNED' : 'SIGNATURE PENDING'}
+    </Text>
+
+    <Text style={styles.declarationMeta}>
+      Lead officer signature is read-only.
+    </Text>
+  </View>
+)}
+
+{/* Supporting officers */}
+{collaborators
+  .filter(
+    (collaborator) =>
+      collaborator.participation_status !== 'declined'
+  )
+  .map((collaborator) => {
+    const isThisOfficer =
+      collaborator.officer_id === currentUserId;
+
+    const maySign =
+      isThisOfficer &&
+      collaborator.can_sign === true &&
+      collaborator.participation_status === 'accepted';
+
+    return (
+      <View
+        key={`signer-${collaborator.id}`}
+        style={styles.declarationCard}
+      >
+        <Text
+  style={[
+    styles.declarationRole,
+    { color: activeFormHighlight },
+  ]}
+>
+          SUPPORTING OFFICER
+        </Text>
+
+        <Text style={styles.declarationName}>
+          {collaborator.officer_profiles?.full_name ??
+            'EPA Officer'}
+        </Text>
+
+        <Text style={styles.declarationMeta}>
+          Inspection date: {values.inspectionDate || 'Not set'}
+        </Text>
+
+        <Text
+  style={[
+    styles.declarationStatus,
+    { color: activeFormHighlight },
+  ]}
+>
+          {collaborator.signed_at
+            ? '✓ SIGNED'
+            : collaborator.participation_status === 'invited'
+              ? 'INVITATION PENDING'
+              : collaborator.participation_status === 'accepted'
+                ? 'SIGNATURE PENDING'
+                : collaborator.participation_status.toUpperCase()}
+        </Text>
+
+        {collaborator.participation_status === 'invited' && (
+          <Text style={styles.declarationMeta}>
+            Waiting for this officer to accept the invitation.
+          </Text>
+        )}
+
+        {maySign && !collaborator.signed_at && (
+          <SignatureField
+            label="Your signature"
+            signature={officer2Signature}
+            onSelect={() => selectSignature('officer2')}
+            onDraw={() => openSignaturePad('officer2')}
+            onRemove={() => removeSignature('officer2')}
+            accentColor={
+  activeSectorTheme.highlight
+}
+          />
+        )}
+
+        {!isThisOfficer &&
+          collaborator.participation_status === 'accepted' &&
+          !collaborator.signed_at && (
+            <Text style={styles.declarationMeta}>
+              Waiting for this officer to sign.
+            </Text>
+          )}
+
+        {collaborator.signed_at && (
+          <Text style={styles.declarationMeta}>
+            Signature completed by this officer.
+          </Text>
+        )}
+      </View>
+    );
+  })}
       </>
     )}
   </>
-) : (
+) : isCustomExisting ? null : (
   <>
     <SectionTitle number="01" title="Facility details" />
 
@@ -2853,7 +5635,9 @@ function validateNewUndertakingSubmission() {
 )}
 
         <View style={styles.footerActions}>
-          {workflowConfig.isNewScreening && currentStep > 1 && (
+          {(usesStandardScreeningTemplate ||
+  isCustomExisting) &&
+  currentStep > 1 && (
   <Pressable
     style={({ pressed }) => [
       styles.stepBackButton,
@@ -2868,36 +5652,143 @@ function validateNewUndertakingSubmission() {
     />
   </Pressable>
 )}
-          <Pressable
-            style={({ pressed }) => [
-              styles.secondaryButton,
-              pressed && styles.buttonPressed,
-            ]}
-            onPress={saveDraft}
-          >
-            <Ionicons name="save-outline" size={19} color="#34d399" />
-            <Text style={styles.secondaryButtonText}>Save Draft</Text>
-          </Pressable>
-
          <Pressable
   style={({ pressed }) => [
+    styles.secondaryButton,
+
+    {
+      borderColor:
+        activeSectorTheme.accentBorder,
+    },
+
+    pressed &&
+      styles.buttonPressed,
+  ]}
+  onPress={saveDraft}
+>
+  <Ionicons
+    name="save-outline"
+    size={19}
+    color={
+      activeSectorTheme.highlight
+    }
+  />
+
+  <Text
+    style={[
+      styles.secondaryButtonText,
+      {
+        color:
+          activeSectorTheme.highlight,
+      },
+    ]}
+  >
+    Save Draft
+  </Text>
+</Pressable>
+
+{isCustomExisting && currentStep === totalSteps ? (
+  null
+) : isFinalSubmissionStep ? (
+  isLeadOfficer ? (
+    <Pressable
+      style={({ pressed }) => [
+  styles.primaryButton,
+  isHealthcareExisting && {
+    backgroundColor:
+      activeFormAccent,
+  },
+  pressed && styles.buttonPressed,
+  isSubmitting && {
+    opacity: 0.6,
+  },
+]}
+      onPress={handlePrimaryAction}
+      disabled={isSubmitting || !canSubmitForReview}
+    >
+      <Text style={styles.primaryButtonText}>
+        {isSubmitting
+          ? 'Completing...'
+          : 'Complete Field Inspection'}
+      </Text>
+
+      <Ionicons
+        name="checkmark-circle-outline"
+        size={19}
+        color="#020617"
+      />
+    </Pressable>
+  ) : canCurrentUserSignAsCollaborator &&
+    !currentUserCollaborator?.signed_at ? (
+    <Pressable
+      style={({ pressed }) => [
+        styles.primaryButton,
+        pressed && styles.buttonPressed,
+      ]}
+      onPress={saveDraft}
+    >
+      <Text
+  style={[
+    styles.secondaryButtonText,
+    isHealthcareExisting && {
+      color: activeFormAccent,
+    },
+  ]}
+>
+  Save Draft
+</Text>
+
+      <Ionicons
+        name="save-outline"
+        size={19}
+        color="#020617"
+      />
+    </Pressable>
+  ) : null
+) : (
+  <Pressable
+  style={({ pressed }) => [
     styles.primaryButton,
-    pressed && styles.buttonPressed,
-    isSubmitting && { opacity: 0.6 },
+
+    usesStandardScreeningTemplate && {
+      backgroundColor:
+        activeSectorTheme.accent,
+    },
+
+    pressed &&
+      styles.buttonPressed,
+
+    isSubmitting && {
+      opacity: 0.6,
+    },
   ]}
   onPress={handlePrimaryAction}
   disabled={isSubmitting}
 >
-        <Text style={styles.primaryButtonText}>
-  {isSubmitting
-    ? 'Submitting...'
-    : workflowConfig.isNewScreening &&
-        currentStep === totalSteps
-      ? 'Submit for Review'
-      : 'Continue'}
-</Text>
-            <Ionicons name="arrow-forward" size={19} color="#020617" />
-          </Pressable>
+  <Text
+    style={[
+      styles.primaryButtonText,
+
+      usesStandardScreeningTemplate && {
+        color:
+          activeSectorTheme.textOnAccent,
+      },
+    ]}
+  >
+    Continue
+  </Text>
+
+  <Ionicons
+    name="arrow-forward"
+    size={19}
+    color={
+      usesStandardScreeningTemplate
+        ? activeSectorTheme.textOnAccent
+        : '#020617'
+    }
+  />
+</Pressable>
+)}
         </View>
      </ScrollView>
 
@@ -2910,6 +5801,15 @@ function validateNewUndertakingSubmission() {
     display="default"
     maximumDate={new Date()}
     onChange={handleDateChange}
+  />
+)}
+
+{activeSectorDateKey && Platform.OS === 'android' && (
+  <DateTimePicker
+    value={selectedSectorDate}
+    mode="date"
+    display="default"
+    onChange={handleSectorDateChange}
   />
 )}
 
@@ -2966,6 +5866,57 @@ function validateNewUndertakingSubmission() {
 </Modal>
 
 <Modal
+  visible={
+    activeSectorDateKey !== null &&
+    Platform.OS === 'ios'
+  }
+  transparent
+  animationType="fade"
+  onRequestClose={closeSectorDatePicker}
+>
+  <View style={styles.dateModalOverlay}>
+    <View style={styles.dateModalCard}>
+      <View style={styles.dateModalHeader}>
+        <Text style={styles.dateModalTitle}>
+          Select date
+        </Text>
+
+        <Pressable onPress={closeSectorDatePicker}>
+          <Ionicons
+            name="close"
+            size={24}
+            color="#94a3b8"
+          />
+        </Pressable>
+      </View>
+
+      <DateTimePicker
+        value={selectedSectorDate}
+        mode="date"
+        display="spinner"
+        onChange={handleSectorDateChange}
+        themeVariant="dark"
+      />
+
+      <Pressable
+        style={styles.confirmDateButton}
+        onPress={confirmIOSSectorDate}
+      >
+        <Ionicons
+          name="checkmark"
+          size={20}
+          color="#020617"
+        />
+
+        <Text style={styles.confirmDateText}>
+          USE THIS DATE
+        </Text>
+      </Pressable>
+    </View>
+  </View>
+</Modal>
+
+<Modal
   visible={activeSignatureOfficer !== null}
   animationType="slide"
   presentationStyle="fullScreen"
@@ -2990,10 +5941,8 @@ function validateNewUndertakingSubmission() {
         </Text>
 
         <Text style={styles.signatureModalSubtitle}>
-          {activeSignatureOfficer === 'officer1'
-            ? 'Officer 1'
-            : 'Officer 2'}
-        </Text>
+  {values.officer1Name || 'Lead officer'}
+</Text>
       </View>
     </View>
 
@@ -3073,39 +6022,6 @@ function validateNewUndertakingSubmission() {
   </View>
 </Modal>
 
-<Modal
-  visible={activeSignatureOfficer !== null}
-  animationType="slide"
-  presentationStyle="fullScreen"
-  onRequestClose={closeSignaturePad}
->
-  <View style={styles.signatureModalScreen}>
-    <View style={styles.signatureModalHeader}>
-      <Pressable
-        style={styles.signatureCloseButton}
-        onPress={closeSignaturePad}
-      >
-        <Ionicons
-          name="close"
-          size={24}
-          color="#ffffff"
-        />
-      </Pressable>
-
-      <View style={styles.signatureModalHeading}>
-        <Text style={styles.signatureModalTitle}>
-          Add signature
-        </Text>
-
-        <Text style={styles.signatureModalSubtitle}>
-          {activeSignatureOfficer === 'officer1'
-            ? 'Officer 1'
-            : 'Officer 2'}
-        </Text>
-      </View>
-    </View>
-  </View>
-</Modal>
 
 <Modal
   visible={showCollaboratorModal}
@@ -3184,6 +6100,8 @@ function validateNewUndertakingSubmission() {
         </Text>
       ) : (
         officerResults.map((officer) => (
+
+
           <Pressable
             key={officer.id}
             style={({ pressed }) => [
@@ -3279,15 +6197,38 @@ function Field({
 function SectionTitle({
   number,
   title,
+  accentColor = '#34d399',
 }: {
   number: string;
   title: string;
+  accentColor?: string;
 }) {
   return (
     <View style={styles.sectionHeader}>
-      <Text style={styles.sectionNumber}>{number}</Text>
-      <Text style={styles.sectionTitle}>{title}</Text>
-      <View style={styles.sectionLine} />
+      <Text
+        style={[
+          styles.sectionNumber,
+          {
+            color: accentColor,
+          },
+        ]}
+      >
+        {number}
+      </Text>
+
+      <Text style={styles.sectionTitle}>
+        {title}
+      </Text>
+
+      <View
+        style={[
+          styles.sectionLine,
+          {
+            backgroundColor:
+              `${accentColor}40`,
+          },
+        ]}
+      />
     </View>
   );
 }
@@ -3296,10 +6237,15 @@ function ConsultationFields({
   number,
   values,
   updateField,
+  accentColor = '#34d399',
 }: {
   number: 1 | 2 | 3;
   values: FormValues;
-  updateField: (field: keyof FormValues, value: string) => void;
+  updateField: (
+    field: keyof FormValues,
+    value: string
+  ) => void;
+  accentColor?: string;
 }) {
   const nameField = `consultName${number}` as keyof FormValues;
   const contactField = `consultContact${number}` as keyof FormValues;
@@ -3308,9 +6254,16 @@ function ConsultationFields({
 
   return (
     <View style={styles.consultationCard}>
-      <Text style={styles.consultationTitle}>
-        Person consulted {number}
-      </Text>
+      <Text
+  style={[
+    styles.consultationTitle,
+    {
+      color: accentColor,
+    },
+  ]}
+>
+  Person consulted {number}
+</Text>
 
       <Field
         label="Name"
@@ -3357,35 +6310,54 @@ function CalendarField({
   label,
   value,
   onPress,
+  accentColor = '#34d399',
 }: {
   label: string;
   value: string;
   onPress: () => void;
+  accentColor?: string;
 }) {
+  const displayValue = value
+    ? value.includes('T')
+      ? value.split('T')[0]
+      : value
+    : '';
+
   return (
     <View style={styles.fieldGroup}>
-      <Text style={styles.fieldLabel}>{label}</Text>
+      <Text style={styles.fieldLabel}>
+        {label}
+      </Text>
 
       <Pressable
         style={({ pressed }) => [
           styles.dateInput,
-          pressed && styles.buttonPressed,
+
+          {
+            borderColor:
+              `${accentColor}55`,
+          },
+
+          pressed &&
+            styles.buttonPressed,
         ]}
         onPress={onPress}
       >
         <Text
           style={[
             styles.dateInputText,
-            !value && styles.datePlaceholder,
+            !displayValue &&
+              styles.datePlaceholder,
           ]}
         >
-          {value || 'Select date'}
+          {displayValue ||
+            'Select date'}
         </Text>
 
         <Ionicons
           name="calendar-outline"
           size={21}
-          color="#34d399"
+          color={accentColor}
         />
       </Pressable>
     </View>
@@ -3400,12 +6372,14 @@ function SignatureField({
   onSelect,
   onDraw,
   onRemove,
+  accentColor = '#22d3ee',
 }: {
   label: string;
   signature: OfficerSignature | null;
   onSelect: () => void;
   onDraw: () => void;
   onRemove: () => void;
+  accentColor?: string;
 }) {
   return (
     <View style={styles.signatureField}>
@@ -3446,34 +6420,56 @@ function SignatureField({
 
       <View style={styles.signatureActions}>
         <Pressable
-          style={styles.signatureActionButton}
-          onPress={onSelect}
-        >
-          <Ionicons
-            name="images-outline"
-            size={18}
-            color="#22d3ee"
-          />
+  style={[
+    styles.signatureActionButton,
+    {
+      borderColor: `${accentColor}45`,
+      backgroundColor: `${accentColor}0D`,
+    },
+  ]}
+  onPress={onSelect}
+>
+  <Ionicons
+    name="images-outline"
+    size={18}
+    color={accentColor}
+  />
 
-          <Text style={styles.selectSignatureText}>
-            SELECT SIGNATURE
-          </Text>
-        </Pressable>
+  <Text
+    style={[
+      styles.selectSignatureText,
+      { color: accentColor },
+    ]}
+  >
+    SELECT SIGNATURE
+  </Text>
+</Pressable>
 
         <Pressable
-          style={styles.signatureActionButton}
-          onPress={onDraw}
-        >
-          <Ionicons
-            name="pencil-outline"
-            size={18}
-            color="#34d399"
-          />
+  style={[
+    styles.signatureActionButton,
+    {
+      borderColor: `${accentColor}45`,
+      backgroundColor: `${accentColor}0D`,
+    },
+  ]}
+  onPress={onDraw}
+>
+  <Ionicons
+    name="pencil-outline"
+    size={18}
+    color={accentColor}
+  />
 
-          <Text style={styles.drawSignatureText}>
-            DRAW NEW
-          </Text>
-        </Pressable>
+  <Text
+    style={[
+      styles.drawSignatureText,
+      { color: accentColor },
+    ]}
+  >
+    DRAW NEW
+  </Text>
+</Pressable>
       </View>
     </View>
   );
@@ -4348,5 +7344,158 @@ officerResultMeta: {
   marginTop: 5,
 },
 
-});
+declarationCard: {
+  width: '100%',
+  padding: 20,
+  borderRadius: 22,
+  borderWidth: 1,
+  borderColor: 'rgba(52, 211, 153, 0.35)',
+  backgroundColor: '#071827',
+  marginTop: 16,
+  gap: 10,
+},
 
+declarationRole: {
+  fontSize: 12,
+  fontWeight: '800',
+  letterSpacing: 1.2,
+  color: '#22d3ee',
+},
+
+declarationName: {
+  fontSize: 20,
+  fontWeight: '700',
+  color: '#ffffff',
+},
+
+declarationMeta: {
+  fontSize: 14,
+  color: '#7f8fa6',
+},
+
+declarationStatus: {
+  marginTop: 4,
+  fontSize: 13,
+  fontWeight: '700',
+  color: '#22d3ee',
+},
+
+healthcareTeamSection: {
+  borderRadius: 22,
+  borderWidth: 1,
+  borderColor: 'rgba(34, 211, 238, 0.28)',
+  backgroundColor: '#071724',
+  padding: 16,
+  marginTop: 22,
+  marginBottom: 18,
+},
+
+healthcareSignatureSection: {
+  borderRadius: 22,
+  borderWidth: 1,
+  borderColor: 'rgba(34, 211, 238, 0.28)',
+  backgroundColor: '#071724',
+  padding: 16,
+  marginBottom: 20,
+},
+
+healthcareSectionKicker: {
+  color: '#22d3ee',
+  fontSize: 9,
+  fontWeight: '900',
+  letterSpacing: 1.5,
+},
+
+healthcareSectionTitle: {
+  color: '#ffffff',
+  fontSize: 16,
+  fontWeight: '900',
+  marginTop: 5,
+},
+
+healthcareAddOfficerButton: {
+  minHeight: 42,
+  borderRadius: 13,
+  borderWidth: 1,
+  borderColor: 'rgba(34, 211, 238, 0.40)',
+  backgroundColor: 'rgba(34, 211, 238, 0.08)',
+  paddingHorizontal: 13,
+  flexDirection: 'row',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 6,
+},
+
+healthcareAddOfficerText: {
+  color: '#22d3ee',
+  fontSize: 9,
+  fontWeight: '900',
+  letterSpacing: 0.8,
+},
+
+healthcareNotice: {
+  borderRadius: 16,
+  borderWidth: 1,
+  borderColor: 'rgba(34, 211, 238, 0.22)',
+  backgroundColor: 'rgba(34, 211, 238, 0.06)',
+  padding: 14,
+  marginTop: 16,
+  flexDirection: 'row',
+  alignItems: 'center',
+  gap: 10,
+},
+
+healthcareNoticeText: {
+  flex: 1,
+  color: '#94a3b8',
+  fontSize: 11,
+  lineHeight: 17,
+},
+
+healthcareOfficerCard: {
+  borderRadius: 17,
+  borderWidth: 1,
+  borderColor: '#164e63',
+  backgroundColor: '#07111f',
+  padding: 13,
+  marginTop: 13,
+  flexDirection: 'row',
+  alignItems: 'center',
+},
+
+healthcareOfficerIcon: {
+  width: 44,
+  height: 44,
+  borderRadius: 14,
+  backgroundColor: 'rgba(34, 211, 238, 0.10)',
+  alignItems: 'center',
+  justifyContent: 'center',
+  marginRight: 11,
+},
+
+healthcareOfficerRole: {
+  color: '#22d3ee',
+  fontSize: 8,
+  fontWeight: '900',
+  letterSpacing: 1.1,
+},
+
+healthcareOfficerName: {
+  color: '#ffffff',
+  fontSize: 13,
+  fontWeight: '900',
+  marginTop: 4,
+},
+
+healthcareLeadBadge: {
+  color: '#020617',
+  backgroundColor: '#22d3ee',
+  borderRadius: 999,
+  paddingHorizontal: 10,
+  paddingVertical: 5,
+  fontSize: 8,
+  fontWeight: '900',
+  overflow: 'hidden',
+},
+
+});

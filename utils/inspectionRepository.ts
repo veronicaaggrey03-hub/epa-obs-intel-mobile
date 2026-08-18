@@ -20,6 +20,14 @@ export async function submitInspectionForReview(
   );
 
   if (error) {
+    if (
+      error.message === 'required_signatures_incomplete' ||
+      error.details?.includes('missing_signers')
+    ) {
+      throw new Error(
+        'Required signatures are incomplete. Please make sure every required officer has signed before submitting.'
+      );
+    }
     throw error;
   }
 
@@ -32,6 +40,36 @@ export async function submitInspectionForReview(
   }
 
   return result as SubmitInspectionResult;
+}
+
+export async function saveMobileInspectionSignature({
+  inspectionId,
+  signatureData,
+  signatureAsset,
+}: {
+  inspectionId: string;
+  signatureData: string;
+  signatureAsset: Record<string, unknown>;
+}) {
+  const { data, error } = await supabase.rpc(
+    'save_mobile_inspection_signature',
+    {
+      p_inspection_id: inspectionId,
+      p_signature_data: signatureData,
+      p_signature_asset: signatureAsset,
+    }
+  );
+
+  if (error) {
+    if (error.message === 'signature_not_authorized') {
+      throw new Error(
+        'You are not authorised to sign this officer declaration.'
+      );
+    }
+    throw error;
+  }
+
+  return data;
 }
 
 export async function loadInspection(inspectionId: string) {

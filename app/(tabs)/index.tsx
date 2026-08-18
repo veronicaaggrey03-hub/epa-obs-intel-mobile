@@ -3,6 +3,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
+  Alert,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -30,6 +31,7 @@ type RecentActivity = {
   subtitle: string;
   time: string;
   icon: keyof typeof Ionicons.glyphMap;
+  route?: string;
 };
 
 type ActivityWithSortDate = RecentActivity & {
@@ -432,12 +434,14 @@ async function loadRecentActivities(
         icon: getInspectionActivityIcon(
           inspection.status
         ),
+        route:
+          inspection.status === 'draft'
+            ? `/new-inspection?draftId=${inspection.inspection_id}`
+            : `/inspection-details?id=${inspection.inspection_id}`,
         sortDate:
           inspection.updated_at ??
-          inspection.created_at,
-      })) as Array<
-        RecentActivity & { sortDate: string }
-      >;
+            inspection.created_at,
+      })) as (RecentActivity & { sortDate: string })[];
 
     const collaborationActivities: ActivityWithSortDate[] =
   (collaborationData ?? []).map((item) => {
@@ -458,6 +462,9 @@ async function loadRecentActivities(
         'Shared inspection',
       time: formatActivityTime(item.invited_at),
       icon: 'people-outline',
+      route: relatedInspection?.inspection_id
+        ? `/inspection-details?id=${relatedInspection.inspection_id}`
+        : '/shared-inspections',
       sortDate: item.invited_at,
     };
   });
@@ -875,6 +882,7 @@ function formatRefreshTime(date: Date | null) {
         subtitle={activity.subtitle}
         time={activity.time}
         icon={activity.icon}
+        route={activity.route}
       />
     ))
   )}
@@ -928,14 +936,29 @@ function ActivityItem({
   subtitle,
   time,
   icon,
+  route,
 }: {
   title: string;
   subtitle: string;
   time: string;
   icon: keyof typeof Ionicons.glyphMap;
+  route?: string;
 }) {
   return (
-    <View style={styles.activityItem}>
+    <TouchableOpacity
+      style={styles.activityItem}
+      activeOpacity={0.78}
+      onPress={() => {
+        if (!route) {
+          Alert.alert(
+            'Activity unavailable',
+            'This activity no longer has an available record to open.'
+          );
+          return;
+        }
+        router.push(route as any);
+      }}
+    >
       <View style={styles.activityIcon}>
         <Ionicons
           name={icon}
@@ -957,7 +980,8 @@ function ActivityItem({
       <Text style={styles.activityTime}>
         {time}
       </Text>
-    </View>
+      <Ionicons name="chevron-forward" size={16} color="#64748b" />
+    </TouchableOpacity>
   );
 }
 

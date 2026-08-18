@@ -15,6 +15,7 @@ import {
 import 'react-native-reanimated';
 
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { startOfflineSyncCoordinator } from '../utils/offline/syncCoordinator';
 import { supabase } from '../utils/supabase';
 
 export default function RootLayout() {
@@ -57,6 +58,12 @@ export default function RootLayout() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!session?.user?.id) return undefined;
+    const coordinator = startOfflineSyncCoordinator(session.user.id);
+    return () => coordinator.stop();
+  }, [session?.user?.id]);
+
   if (authLoading) {
     return (
       <View style={styles.loadingScreen}>
@@ -86,14 +93,6 @@ export default function RootLayout() {
   name="inspection-details"
   options={{ headerShown: false }}
 />
-
-          <Stack.Screen
-            name="modal"
-            options={{
-              presentation: 'modal',
-              title: 'Modal',
-            }}
-          />
         </Stack.Protected>
       </Stack>
 

@@ -15,11 +15,11 @@ import {
   View,
 } from 'react-native';
 
-import { supabase } from '../utils/supabase';
 import {
   normalizePhotoRecords,
   normalizeSignatureRecord,
 } from '../utils/inspectionRepository';
+import { supabase } from '../utils/supabase';
 
 type StoredPhoto = {
   path: string;
@@ -63,6 +63,19 @@ type DisplaySignature = {
   fileName: string;
 };
 
+type InspectionCollaborator = {
+  id: string;
+  inspection_id: string;
+  officer_id: string;
+  role: string | null;
+  can_sign: boolean | null;
+  participation_status: string | null;
+  accepted_at: string | null;
+  signed_at: string | null;
+  signature_data: any;
+  full_name?: string | null;
+};
+
 export default function InspectionDetailsScreen() {
   const { inspectionId } = useLocalSearchParams<{
     inspectionId?: string;
@@ -73,6 +86,8 @@ export default function InspectionDetailsScreen() {
 
   const [photos, setPhotos] = useState<DisplayPhoto[]>([]);
   const [signatures, setSignatures] = useState<DisplaySignature[]>([]);
+const [collaborators, setCollaborators] =
+  useState<InspectionCollaborator[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -124,9 +139,12 @@ export default function InspectionDetailsScreen() {
 
       const loadedInspection = data as InspectionRecord;
 
-      setInspection(loadedInspection);
-      restorePhotos(loadedInspection.photos);
-      restoreSignatures(loadedInspection.workflow_data);
+  setInspection(loadedInspection);
+restorePhotos(loadedInspection.photos);
+await restoreSignatures(
+  loadedInspection.workflow_data,
+  loadedInspection.inspection_id
+);
     } catch (error) {
       console.error('Error loading inspection details:', error);
 
@@ -168,40 +186,143 @@ export default function InspectionDetailsScreen() {
     }
   }
 
-  function restoreSignatures(workflowData: Record<string, any> | null) {
-    const workflow = workflowData || {};
-    const candidates = [
-      {
-        label: 'Officer 1 signature',
-        value:
-          workflow.lead_officer_signature_asset ||
-          workflow.officer1Signature,
-      },
-      {
-        label: 'Officer 2 signature',
-        value:
-          workflow.collaborator_signature_asset ||
-          workflow.officer2Signature,
-      },
-    ];
+  async function restoreSignatures(
+  workflowData: Record<string, any> | null,
+  inspectionIdValue: string
+) {
+  const workflow = workflowData || {};
 
-    const restored = candidates
-      .map((candidate) => {
-        const normalized = normalizeSignatureRecord(candidate.value);
-        if (!normalized?.path) return null;
-        const { data } = supabase.storage
-          .from(normalized.bucket)
-          .getPublicUrl(normalized.path);
-        return {
-          label: candidate.label,
-          uri: data.publicUrl,
-          fileName: normalized.fileName,
-        };
-      })
-      .filter(Boolean) as DisplaySignature[];
+  const restoredSignatures: DisplaySignature[] = [];
 
-    setSignatures(restored);
+  // Lead officer signature
+  const leadSignature = normalizeSignatureRecord(
+    workflow.lead_officer_signature_asset ||
+      workflow.officer1Signature
+  );
+
+  if (leadSignature?.path) {
+    const { data } = supabase.storage
+      .from(leadSignature.bucket)
+      .getPublicUrl(leadSignature.path);
+
+    restoredSignatures.push({
+      label: 'Lead officer signature',
+      uri: data.publicUrl,
+      fileName: leadSignature.fileName,
+    });
   }
+
+  // Load actual collaborators
+  const { data: collaboratorRows, error: collaboratorError } =
+    await supabase
+      .from('inspection_collaborators')
+      .select(`
+        id,
+        inspection_id,
+        officer_id,
+        role,
+        can_sign,
+        participation_status,
+        accepted_at,
+        signed_at,
+        signature_data
+      `)
+      .eq('inspection_id', inspectionIdValue)
+      .is('archived_at', null);
+
+  if (collaboratorError) {
+    console.error(
+      'Could not load inspection collaborators:',
+      collaboratorError
+    );
+
+    setCollaborators([]);
+    setSignatures(restoredSignatures);
+    return;
+  }
+
+  const rows = collaboratorRows || [];
+
+  // Resolve officer names
+  const officerIds = rows
+    .map((row) => row.officer_id)
+    .filter(Boolean);
+
+  let profileMap: Record<string, string> = {};
+
+  if (officerIds.length > 0) {
+    const { data: profiles, error: profileError } =
+      await supabase
+        .from('officer_profiles')
+        .select('id, full_name')
+        .in('id', officerIds);
+
+    if (profileError) {
+      console.error(
+        'Could not load collaborator profiles:',
+        profileError
+      );
+    } else {
+      profileMap = Object.fromEntries(
+        (profiles || []).map((profile) => [
+          profile.id,
+          profile.full_name,
+        ])
+      );
+    }
+  }
+
+  const normalizedCollaborators: InspectionCollaborator[] =
+    rows.map((row) => ({
+      ...row,
+      full_name:
+        profileMap[row.officer_id] || 'EPA Officer',
+    }));
+
+  setCollaborators(normalizedCollaborators);
+
+  // Restore collaborator signatures
+  for (const collaborator of normalizedCollaborators) {
+  if (!collaborator.signature_data) continue;
+
+  // Some collaborator signatures are already stored as a full URL.
+  if (
+    typeof collaborator.signature_data === 'string' &&
+    collaborator.signature_data.startsWith('http')
+  ) {
+    restoredSignatures.push({
+      label: `${
+        collaborator.full_name || 'Supporting officer'
+      } signature`,
+      uri: collaborator.signature_data,
+      fileName: 'signature.png',
+    });
+
+    continue;
+  }
+
+  // Structured signature asset
+  const normalized = normalizeSignatureRecord(
+    collaborator.signature_data
+  );
+
+  if (!normalized?.path) continue;
+
+  const { data } = supabase.storage
+    .from(normalized.bucket)
+    .getPublicUrl(normalized.path);
+
+  restoredSignatures.push({
+    label: `${
+      collaborator.full_name || 'Supporting officer'
+    } signature`,
+    uri: data.publicUrl,
+    fileName: normalized.fileName,
+  });
+}
+
+  setSignatures(restoredSignatures);
+}
 
   function getStatus() {
     const value =
@@ -715,25 +836,69 @@ export default function InspectionDetailsScreen() {
 
 <View style={styles.detailsCard}>
   <DetailItem
-    label="Officer 1 name"
+    label="Lead officer"
     value={workflowData.officer1Name}
   />
 
   <DetailItem
-    label="Officer 1 date"
-    value={workflowData.officer1Date}
+    label="Inspection date"
+    value={
+      workflowData.inspectionDate ||
+      workflowData.officer1Date
+    }
   />
 
   <DetailItem
-    label="Officer 2 name"
-    value={workflowData.officer2Name}
-  />
-
-  <DetailItem
-    label="Officer 2 date"
-    value={workflowData.officer2Date}
+    label="Lead officer signature"
+    value="Signed"
   />
 </View>
+
+{collaborators.map((collaborator) => (
+  <View
+    key={collaborator.id}
+    style={styles.detailsCard}
+  >
+    <DetailItem
+      label="Supporting officer"
+      value={collaborator.full_name}
+    />
+
+    <DetailItem
+      label="Inspection date"
+      value={workflowData.inspectionDate}
+    />
+
+    <DetailItem
+      label="Participation"
+      value={
+        collaborator.participation_status
+          ? collaborator.participation_status.toUpperCase()
+          : null
+      }
+    />
+
+    <DetailItem
+      label="Signature status"
+      value={
+        collaborator.signed_at
+          ? 'Signed'
+          : collaborator.can_sign
+          ? 'Signature pending'
+          : 'Signature not required'
+      }
+    />
+
+    {collaborator.signed_at && (
+      <DetailItem
+        label="Signed at"
+        value={new Date(
+          collaborator.signed_at
+        ).toLocaleString()}
+      />
+    )}
+  </View>
+))}
 
 {signatures.length > 0 && (
   <View style={styles.signatureGrid}>

@@ -1,9 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { HapticTab } from '@/components/haptic-tab';
+import {
+  getUnreadPortalNotificationCount,
+  subscribeToPortalNotifications,
+} from '../../utils/notifications';
 
 const COLORS = {
   background: '#030914',
@@ -15,6 +19,27 @@ const COLORS = {
 };
 
 export default function TabLayout() {
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+
+    async function refreshCount() {
+      try {
+        setUnreadNotifications(await getUnreadPortalNotificationCount());
+      } catch (error) {
+        console.warn('Notification badge refresh failed:', error);
+      }
+    }
+
+    refreshCount();
+    subscribeToPortalNotifications(refreshCount).then((remove) => {
+      cleanup = remove;
+    });
+
+    return () => cleanup?.();
+  }, []);
+
   return (
     <Tabs
       screenOptions={{
@@ -95,6 +120,28 @@ export default function TabLayout() {
             <View style={[styles.iconBox, focused && styles.activeIconBox]}>
               <Ionicons
                 name={focused ? 'sparkles' : 'sparkles-outline'}
+                size={21}
+                color={color}
+              />
+            </View>
+          ),
+        }}
+      />
+
+      <Tabs.Screen
+        name="notifications"
+        options={{
+          title: 'Alerts',
+          tabBarBadge:
+            unreadNotifications > 0 ? unreadNotifications : undefined,
+          tabBarIcon: ({ color, focused }) => (
+            <View style={[styles.iconBox, focused && styles.activeIconBox]}>
+              <Ionicons
+                name={
+                  focused
+                    ? 'notifications'
+                    : 'notifications-outline'
+                }
                 size={21}
                 color={color}
               />
